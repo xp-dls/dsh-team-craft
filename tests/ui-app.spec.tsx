@@ -152,13 +152,13 @@ function buildFixtureSnapshot(): TeamSnapshot {
     settings: { ...DEFAULT_TEAM_SETTINGS },
     tokenUsage: { todayTokens: 500, totalTokens: 2400 },
     health: {
-      dshVersion: '0.2.2-rc.5',
+      dshVersion: '0.4.0-rc.1',
       dshCompatible: true,
       bridgeEndpoint: 'http://127.0.0.1:45678',
       sqlitePath: 'F:\\team-craft.sqlite',
       sqliteOk: true,
       runtimes: {
-        dsh: { runtime: 'dsh', available: true, version: '0.2.2-rc.5', capabilities: ['native-session'], checkedAt: now },
+        dsh: { runtime: 'dsh', available: true, version: '0.4.0-rc.1', capabilities: ['native-session'], checkedAt: now },
         codex: { runtime: 'codex', available: true, version: '0.171.0', capabilities: ['app-server'], checkedAt: now },
         antigravity: { runtime: 'antigravity', available: true, version: '1.5.25', capabilities: ['acp-v1'], checkedAt: now },
         claude: { runtime: 'claude', available: true, version: '2.1.356', mode: 'claude-stream-json', capabilities: ['stream-json-v2'], checkedAt: now },

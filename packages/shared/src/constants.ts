@@ -2,7 +2,32 @@
 
 export const PLUGIN_PACKAGE_NAME = '@magic-agents/dsh-team-craft'
 export const PLUGIN_VERSION = '0.1.0'
-export const DSH_COMPAT_RANGE = '>=0.2.2-rc.5 <0.2.3'
+export const DSH_COMPAT_RANGE = '>=0.2.2-rc.5 <0.5.0'
+
+/**
+ * Check whether a DSH runtime version satisfies `DSH_COMPAT_RANGE` (`>=0.2.2-rc.5 <0.5.0`).
+ * Supports standard semver strings as well as build-suffixed labels such as `0.4.0-rc.1-ffc697b`.
+ */
+export function isDshVersionCompatible(version: string): boolean {
+  const match = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/.exec(version.trim())
+  if (!match) return false
+  const major = Number(match[1])
+  const minor = Number(match[2])
+  const patch = Number(match[3])
+  const prerelease = match[4]
+  if (major !== 0 || minor < 2 || minor >= 5) return false
+  if (minor >= 3) return true
+  // minor === 2: require >= 0.2.2-rc.5
+  if (patch < 2) return false
+  if (patch > 2) return true
+  if (!prerelease) return true
+  const rcMatch = /^rc\.(\d+)(?:$|[.-])/.exec(prerelease)
+  if (rcMatch) {
+    return Number(rcMatch[1]) >= 5
+  }
+  const tag = prerelease.split('.')[0]
+  return tag !== undefined && tag > 'rc'
+}
 export const LEDGER_SCHEMA_VERSION = 1
 export const LEDGER_RULES_VERSION = 1
 export const HUMAN_ACTOR_ID = 'human'
@@ -45,7 +70,7 @@ export const TC_ALL_TOOL_NAMES = Object.freeze([
 export type TcToolName = (typeof TC_ALL_TOOL_NAMES)[number]
 
 /**
- * Tools registered unconditionally on the Host plane by DSH 0.2.2-rc.5's built-in
+ * Tools registered unconditionally on the Host plane by DSH's built-in
  * `@deepseek-ai/dsh-tool-agent-team` or competing team bundles.
  * Must always be excluded from Team Craft DSH member sessions.
  */

@@ -7,7 +7,7 @@
 **把 DeepSeek Harness 变成你的专属 Agent 团队、使你能够指挥并协同多款主流 Agent 一起完成软件研发、数据分析、文档撰写与日常办公。**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](../../LICENSE)
-[![DSH Engine](https://img.shields.io/badge/DSH-0.2.2--rc.5-0ea5e9.svg)](https://github.com/deepseek-ai/deepseek-harness)
+[![DSH Engine](https://img.shields.io/badge/DSH-%3E%3D0.2.2--rc.5%20%3C0.5.0-0ea5e9.svg)](https://github.com/deepseek-ai/deepseek-harness)
 [![Node.js](https://img.shields.io/badge/Node.js-%3E%3D22.13.0-339933.svg)](https://nodejs.org/)
 [![npm beta](https://img.shields.io/npm/v/%40magic-agents%2Fdsh-team-craft/beta.svg?label=npm%20beta)](https://www.npmjs.com/package/@magic-agents/dsh-team-craft)
 [![CI](https://github.com/xp-dls/dsh-team-craft/actions/workflows/ci.yml/badge.svg)](https://github.com/xp-dls/dsh-team-craft/actions/workflows/ci.yml)
@@ -43,7 +43,7 @@
 
 | 运行时 | 支持的运行时版本 | 会话创建方式 | 隔离方式 |
 | --- | --- | --- | --- |
-| **DSH 原生** | DeepSeek Harness `>= 0.2.2-rc.5 < 0.2.3` | 宿主直接创建并持久化 DSH 原生会话，支持多轮续接与按成员覆盖模型 | 私有 Preset 注册表 + 成员专属技能隔离组 + 角色能力白名单限制工具权限 + 独立 Git Worktree / 文件租约 |
+| **DSH 原生** | DeepSeek Harness `>= 0.2.2-rc.5 < 0.5.0` | 宿主直接创建并持久化 DSH 原生会话，支持多轮续接与按成员覆盖模型 | 私有 Preset 注册表 + 成员专属技能隔离组 + 角色能力白名单限制工具权限 + 独立 Git Worktree / 文件租约 |
 | **Codex CLI** | Codex CLI（需支持 `app-server --stdio`） | 通过 `codex app-server --stdio` 常驻进程，以 `thread/start` 与 `thread/resume` 创建及恢复多轮会话 | 独立 Git Worktree / 文件租约；成员技能物化至 `.agents/skills` 并经 `.git/info/exclude` 隐形隔离，叠加沙箱与审批策略 |
 | **Antigravity** | Antigravity CLI（`agy`，需支持 `acp` 与 `--add-dir`） | 通过 `agy acp` 建立标准 ACP 会话，以 `session/new` / `session/resume` 维持多轮上下文 | 角色规范与技能写入独立外部运行时目录并通过 `--add-dir` 挂载，零污染工作区，配合 Git Worktree / 文件租约与审批控制 |
 | **Claude Code** | Claude Code CLI `>= 2.1.356` | 以双向 `stream-json` 模式启动，通过 `--session-id` / `--resume` 持久化多轮会话 | `--strict-mcp-config` 严格限定成员 MCP + 外部目录 `--add-dir` 挂载角色上下文 + Git Worktree / 文件租约与权限模式控制 |
@@ -53,7 +53,7 @@
 
 ### 环境要求
 
-- **DeepSeek Harness**：`>= 0.2.2-rc.5 < 0.2.3`
+- **DeepSeek Harness**：`>= 0.2.2-rc.5 < 0.5.0`
 - **Node.js**：`>= 22.13.0`
 - **pnpm**：`11.x`（从源码构建时需要）
 

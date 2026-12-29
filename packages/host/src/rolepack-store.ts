@@ -619,7 +619,6 @@ export class RolePackStore {
       name: `${pack.config.name} (${pack.scope})`,
       plugins: [
         { id: 'persona', name: '@deepseek-ai/dsh-persona', config: { prefix: '<AGENTS.md + Team Craft protocol>' } },
-        { id: 'tool-presentation', name: '@deepseek-ai/dsh-agent-tool-presentation', config: { mode: 'native' } },
         { id: 'tool-fs', name: '@deepseek-ai/dsh-tool-fs', config: { applyPatch: false } },
         { id: 'tool-fs-search', name: '@deepseek-ai/dsh-tool-fs-search' },
         ...(pack.config.capabilities.shell !== 'none' ? [{ id: 'tool-shell', name: '@deepseek-ai/dsh-tool-pwsh|bash' }] : []),

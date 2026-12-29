@@ -1,4 +1,5 @@
 /* Hide normal DSH New Session button and panel rail while Team Craft mode owns the left sidebar. */
+:global(html[data-team-craft-mode='active']) div[class*='newSessionRow'],
 :global(html[data-team-craft-mode='active']) button[class*='newSession'],
 :global(html[data-team-craft-mode='active']) nav[class*='panelList'] {
   display: none;

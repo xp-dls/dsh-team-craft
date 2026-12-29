@@ -50,7 +50,7 @@ Never violate these invariants when modifying the codebase:
 - `packages/shared` must not import from `host`, `client`, `bridge`, `tools`, or `adapters/*`.
 - `packages/adapters/contract` may import from `shared`, but never from concrete adapters or `host`.
 - `packages/client` must only talk to `packages/host` via the Typert remote / DSH client bridge — never import Node-only host modules into browser client code.
-- Keep `engines.dsh` and `@deepseek-ai/dsh-*` `peerDependencies` aligned (`>=0.2.2-rc.5 <0.2.3`) unless intentionally upgrading the target DSH version.
+- Keep `engines.dsh` and `@deepseek-ai/dsh-*` `peerDependencies` aligned (`>=0.2.2-rc.5 <0.5.0`) unless intentionally changing the supported DSH compatibility range.
 
 ## 4. Build & Verification Commands
 

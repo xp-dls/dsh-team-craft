@@ -1,5 +1,5 @@
 /**
- * DSH 0.2.2-rc.5 Web Client Plugin Entry (`@magic-agents/dsh-team-craft/client`).
+ * DSH (`>=0.2.2-rc.5 <0.5.0`) Web Client Plugin Entry (`@magic-agents/dsh-team-craft/client`).
  *
  * - Mounts the `teamCraft` Typert Remote and subscribes to DSH `ctx.locale` (zh -> Chinese, others -> English).
  * - Registers the `sidebar.panellist` entry (`team-craft`) and keyed `main` panel (`team-craft`).

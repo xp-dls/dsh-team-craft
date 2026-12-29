@@ -1,5 +1,5 @@
 /**
- * DSH 0.2.2-rc.5 Native Session RuntimeAdapter.
+ * DSH (`>=0.2.2-rc.5 <0.5.0`) Native Session RuntimeAdapter.
  *
  * Design guarantees:
  * - Dynamic preset `tc-<member-dir>` is registered in the isolated `agentPresets`
@@ -8,7 +8,9 @@
  * - Skills isolation lives inside each preset's nested `isolate: { skills: true }` group.
  * - Uses native `tc_*` tools ONLY — NEVER mounts `team-bridge` MCP for DSH members.
  * - Enforces dual-layer `tools.restrict({ allow })` + `tools.guard()` + `agent/pre-step`
- *   blocking DSH 0.2.2-rc.5 built-in `@deepseek-ai/dsh-tool-agent-team` tools (`team_task_*`).
+ *   blocking DSH built-in `@deepseek-ai/dsh-tool-agent-team` tools (`team_task_*`).
+ * - Adapts automatically across DSH 0.2.2-rc.5 (legacy `dsh-agent-tool-presentation` + `tools.schemas()`)
+ *   and DSH 0.3.x / 0.4.x (host-plane `dsh-tool-registry-native` + `tools.getAll()`).
  * - Obeys DSH Session Format V4 closed `MessageSource` rules (plain user messages).
  */
 
@@ -158,7 +160,50 @@ export function isDshToolAllowedByGuard(
   return false
 }
 
-export function buildDshMemberPreset(req: MaterializeRequest): PresetDefinition {
+export interface DshPresetBuildOptions {
+  /**
+   * Mount legacy `@deepseek-ai/dsh-agent-tool-presentation` (`{ mode: 'native' }`) for DSH 0.2.x hosts
+   * that predate host-plane `@deepseek-ai/dsh-tool-registry-native` (introduced in 0.2.3-alpha.3 / 0.3.x
+   * and sole mechanism in 0.4.x where `dsh-agent-tool-presentation` was removed).
+   */
+  readonly includeLegacyToolPresentation?: boolean
+}
+
+/**
+ * Detect whether the live DSH host requires legacy `@deepseek-ai/dsh-agent-tool-presentation`
+ * inside member presets (DSH 0.2.2-rc.5) versus inheriting host-plane `@deepseek-ai/dsh-tool-registry-native`
+ * (DSH 0.3.x / 0.4.x).
+ */
+export function shouldMountLegacyToolPresentation(ctx?: Context, dshVersion?: string): boolean {
+  const toolsSvc = getCordisService<{
+    readonly getAll?: unknown
+    readonly setRoot?: unknown
+    readonly schemas?: unknown
+  }>(ctx, 'tools')
+  if (toolsSvc) {
+    if (typeof toolsSvc.setRoot === 'function' || typeof toolsSvc.getAll === 'function') {
+      return false
+    }
+    if (typeof toolsSvc.schemas === 'function') {
+      return true
+    }
+  }
+  if (dshVersion) {
+    const match = /^v?(\d+)\.(\d+)\.(\d+)/.exec(dshVersion.trim())
+    if (match) {
+      const major = Number(match[1])
+      const minor = Number(match[2])
+      const patch = Number(match[3])
+      return major === 0 && minor === 2 && patch <= 2
+    }
+  }
+  return false
+}
+
+export function buildDshMemberPreset(
+  req: MaterializeRequest,
+  options: DshPresetBuildOptions = {},
+): PresetDefinition {
   const safeMember = memberDirName(req.member.id)
   const presetId = `tc-${safeMember}`
   const isWin = process.platform === 'win32'
@@ -174,11 +219,15 @@ export function buildDshMemberPreset(req: MaterializeRequest): PresetDefinition 
       name: '@deepseek-ai/dsh-persona',
       config: { prefix: req.stableInstructions },
     },
-    {
-      id: 'tool-presentation',
-      name: '@deepseek-ai/dsh-agent-tool-presentation',
-      config: { mode: 'native' },
-    },
+    ...(options.includeLegacyToolPresentation
+      ? [
+          {
+            id: 'tool-presentation',
+            name: '@deepseek-ai/dsh-agent-tool-presentation',
+            config: { mode: 'native' },
+          },
+        ]
+      : []),
     {
       id: 'agent-instructions',
       name: '@deepseek-ai/dsh-agent-instructions',
@@ -321,7 +370,7 @@ export class DshRuntimeAdapter implements RuntimeAdapter {
   constructor(private readonly deps: DshAdapterDeps = {}) {}
 
   async probe(profile?: RuntimeProfile): Promise<RuntimeProbeResult> {
-    const version = profile?.dshVersion ?? this.deps.dshVersion ?? '0.2.2-rc.5'
+    const version = profile?.dshVersion ?? this.deps.dshVersion ?? '0.4.0-rc.1'
     const hasCtx = this.deps.ctx !== undefined
     return {
       runtime: 'dsh',
@@ -598,7 +647,9 @@ export class DshRuntimeAdapter implements RuntimeAdapter {
   async materialize(req: MaterializeRequest): Promise<MaterializedRuntime> {
     const dshDir = join(req.runtimeDir, 'dsh')
     await mkdir(dshDir, { recursive: true })
-    const preset = buildDshMemberPreset(req)
+    const preset = buildDshMemberPreset(req, {
+      includeLegacyToolPresentation: shouldMountLegacyToolPresentation(this.deps.ctx, this.deps.dshVersion),
+    })
     const allowedTools = computeDshAllowedTools(req.role, req.allowedTbTools)
     const skillDirs = [
       ...new Set([
@@ -677,7 +728,24 @@ export class DshRuntimeAdapter implements RuntimeAdapter {
 
       // Dual-layer tool enforcement: restrict inherited Host tools + execution guard.
       const scope = scopeOf(agentCtx)
-      const inherited = scope ? ctx.tools.schemas(scope).map(s => s.name) : []
+      const toolsSvc = ctx.tools as unknown as {
+        getAll?: (s?: typeof scope) => ReadonlyArray<{ readonly name: string }>
+        schemas?: (s?: typeof scope) => ReadonlyArray<{ readonly name: string }>
+      }
+      let inherited: string[] = []
+      if (scope) {
+        try {
+          const entries =
+            typeof toolsSvc.getAll === 'function'
+              ? toolsSvc.getAll(scope)
+              : typeof toolsSvc.schemas === 'function'
+                ? toolsSvc.schemas(scope)
+                : []
+          inherited = entries.map(s => s.name)
+        } catch {
+          inherited = []
+        }
+      }
       const effectiveAllow = allowedTools.filter(name => inherited.includes(name))
       if (effectiveAllow.length > 0) {
         agentCtx.tools.restrict({ allow: effectiveAllow })

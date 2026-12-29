@@ -4,7 +4,9 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
+  DSH_COMPAT_RANGE,
   DSH_CONFLICTING_TEAM_TOOLS,
+  isDshVersionCompatible,
   TC_TOOL_NAMES,
   type LoadedRolePack,
   type Member,
@@ -32,6 +34,7 @@ import {
   computeDshAllowedTools,
   DshRuntimeAdapter,
   isDshToolAllowedByGuard,
+  shouldMountLegacyToolPresentation,
 } from '@magic-agents/dsh-team-craft/adapters/dsh'
 import {
   buildCodexCliOverrides,
@@ -221,7 +224,65 @@ describe('Adapter invariants & MCP Bridge session-scoped token lifecycle', () =>
 
     const pluginNames = preset.plugins.map(p => p.name)
     expect(pluginNames).toContain('@magic-agents/dsh-team-craft/tools')
+    expect(pluginNames).not.toContain('@deepseek-ai/dsh-agent-tool-presentation')
     expect(JSON.stringify(preset.plugins)).not.toContain('team-bridge')
+
+    const legacyPreset = buildDshMemberPreset(
+      {
+        team: { id: 'team-1', workspaceId: 'ws-1', name: 'T', workspacePath: 'F:\\repo', createdAt: '' },
+        member: {
+          id: 'member:rev',
+          teamId: 'team-1',
+          roleId: readOnlyRole.id,
+          roleScope: 'global',
+          runtime: 'dsh',
+          handle: 'rev',
+          displayName: 'Rev',
+          state: 'idle',
+          configHash: readOnlyRole.packHash,
+          configStale: false,
+          consecutiveFailures: 0,
+          todayTokens: 0,
+          totalTokens: 0,
+          createdAt: '',
+          updatedAt: '',
+        },
+        role: readOnlyRole,
+        worktreePath: 'F:\\repo',
+        memberRootDir: 'F:\\home\\members\\member-rev',
+        runtimeDir: 'F:\\home\\members\\member-rev\\runtime',
+        stableInstructions: readOnlyRole.charterContent,
+        resolveSecret: () => undefined,
+      },
+      { includeLegacyToolPresentation: true },
+    )
+    expect(legacyPreset.plugins.map(p => p.name)).toContain('@deepseek-ai/dsh-agent-tool-presentation')
+
+    expect(shouldMountLegacyToolPresentation({ tools: { schemas: () => [] } } as never, '0.2.2-rc.5')).toBe(true)
+    expect(shouldMountLegacyToolPresentation({ tools: { getAll: () => [], setRoot: () => () => {} } } as never, '0.3.0-rc.5')).toBe(false)
+    expect(shouldMountLegacyToolPresentation({ tools: { getAll: () => [], setRoot: () => () => {} } } as never, '0.4.0-rc.1')).toBe(false)
+    expect(shouldMountLegacyToolPresentation(undefined, '0.2.2-rc.5')).toBe(true)
+    expect(shouldMountLegacyToolPresentation(undefined, '0.3.0-rc.5')).toBe(false)
+    expect(shouldMountLegacyToolPresentation(undefined, '0.4.0-rc.1')).toBe(false)
+  })
+
+  it('DSH version compatibility check enforces >=0.2.2-rc.5 <0.5.0', () => {
+    expect(DSH_COMPAT_RANGE).toBe('>=0.2.2-rc.5 <0.5.0')
+    expect(isDshVersionCompatible('0.2.2-rc.5')).toBe(true)
+    expect(isDshVersionCompatible('0.2.2')).toBe(true)
+    expect(isDshVersionCompatible('0.2.3-alpha.1')).toBe(true)
+    expect(isDshVersionCompatible('0.3.0-rc.1')).toBe(true)
+    expect(isDshVersionCompatible('0.3.0-rc.5')).toBe(true)
+    expect(isDshVersionCompatible('0.4.0-rc.1')).toBe(true)
+    expect(isDshVersionCompatible('0.4.0-rc.1-ffc697b')).toBe(true)
+    expect(isDshVersionCompatible('0.4.0-rc.2')).toBe(true)
+    expect(isDshVersionCompatible('0.4.0')).toBe(true)
+    expect(isDshVersionCompatible('0.4.1')).toBe(true)
+    expect(isDshVersionCompatible('0.2.2-rc.4')).toBe(false)
+    expect(isDshVersionCompatible('0.2.1-rc.5')).toBe(false)
+    expect(isDshVersionCompatible('0.1.7-rc.2')).toBe(false)
+    expect(isDshVersionCompatible('0.5.0-alpha.1')).toBe(false)
+    expect(isDshVersionCompatible('0.5.0')).toBe(false)
   })
 
   it('Codex config builder produces -c overrides without copying auth.json', () => {
@@ -2931,7 +2992,7 @@ workspace:
         serviceFor: () => undefined,
       },
       tools: {
-        schemas: () => [],
+        getAll: () => [],
       },
       agents: {
         create: async (opts: { agentOptions?: { provider?: string; model?: string; reasoningEffort?: string } }) => {
@@ -3156,7 +3217,7 @@ workspace:
         mount: async () => {},
         serviceFor: () => undefined,
       },
-      tools: { schemas: () => [] },
+      tools: { getAll: () => [] },
       agents: {
         create: async () => ({ agent: fakeAgent, dispose: async () => {} }),
       },

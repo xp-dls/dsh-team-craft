@@ -49,7 +49,7 @@ export const en = {
   initSubmit: 'Initialize Team',
 
   // Header & Nav
-  dshIncompatibleBanner: 'DSH version {version} is outside supported range (>=0.2.2-rc.5 <0.2.3).',
+  dshIncompatibleBanner: 'DSH version {version} is outside supported range (>=0.2.2-rc.5 <0.5.0).',
   teamLabel: 'Team:',
   badgeMembers: 'Members: {count}',
   badgeRunning: 'Running: {running}/{max}',
@@ -619,7 +619,7 @@ export const zh: Record<I18nKey, string> = {
   initSubmit: '初始化团队',
 
   // Header & Nav
-  dshIncompatibleBanner: '当前 DSH 版本 {version} 不在支持范围内（>=0.2.2-rc.5 <0.2.3）。',
+  dshIncompatibleBanner: '当前 DSH 版本 {version} 不在支持范围内（>=0.2.2-rc.5 <0.5.0）。',
   teamLabel: '团队：',
   badgeMembers: '成员：{count}',
   badgeRunning: '运行中：{running}/{max}',

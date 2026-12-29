@@ -23,6 +23,7 @@ import {
   errResult,
   HUMAN_ACTOR_ID,
   HUMAN_MENTION_ALIASES,
+  isDshVersionCompatible,
   memberDirName,
   okResult,
   RESERVED_MCP_TEAM_NAME,
@@ -303,7 +304,7 @@ export class TeamCraftEngine {
   constructor(options: TeamCraftEngineOptions) {
     this.dataDir = resolve(options.dataDir)
     this.bridgeScriptPath = resolve(options.bridgeScriptPath)
-    this.dshVersion = options.dshVersion ?? '0.2.2-rc.5'
+    this.dshVersion = options.dshVersion ?? '0.4.0-rc.1'
     this.agentMessageDeferMs = options.agentMessageDeferMs ?? DEFAULT_AGENT_MESSAGE_DEFER_MS
     this.resolveSecret = options.resolveSecret ?? (key => process.env[key.toUpperCase().replaceAll('.', '_')])
     this.adapters = new Map(
@@ -2339,7 +2340,7 @@ export class TeamCraftEngine {
       }
       return {
         dshVersion: this.dshVersion,
-        dshCompatible: this.dshVersion.startsWith('0.2.2'),
+        dshCompatible: isDshVersionCompatible(this.dshVersion),
         ...(this.bridgeServer.endpoint ? { bridgeEndpoint: this.bridgeServer.endpoint } : {}),
         sqlitePath: this.store.dbPath,
         sqliteOk: this.disposed ? false : this.store.checkIntegrity(),
@@ -2476,7 +2477,7 @@ export class TeamCraftEngine {
     const health = this.healthCache.size === 5
       ? {
           dshVersion: this.dshVersion,
-          dshCompatible: this.dshVersion.startsWith('0.2.2'),
+          dshCompatible: isDshVersionCompatible(this.dshVersion),
           ...(this.bridgeServer.endpoint ? { bridgeEndpoint: this.bridgeServer.endpoint } : {}),
           sqlitePath: this.store.dbPath,
           sqliteOk: this.store.checkIntegrity(),

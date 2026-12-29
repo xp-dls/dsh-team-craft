@@ -7,7 +7,7 @@
 **Turn DeepSeek Harness into your dedicated Agent team — enabling you to direct and coordinate multiple leading Agents across software engineering, data analysis, documentation, and everyday office work.**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![DSH Engine](https://img.shields.io/badge/DSH-0.2.2--rc.5-0ea5e9.svg)](https://github.com/deepseek-ai/deepseek-harness)
+[![DSH Engine](https://img.shields.io/badge/DSH-%3E%3D0.2.2--rc.5%20%3C0.5.0-0ea5e9.svg)](https://github.com/deepseek-ai/deepseek-harness)
 [![Node.js](https://img.shields.io/badge/Node.js-%3E%3D22.13.0-339933.svg)](https://nodejs.org/)
 [![npm beta](https://img.shields.io/npm/v/%40magic-agents%2Fdsh-team-craft/beta.svg?label=npm%20beta)](https://www.npmjs.com/package/@magic-agents/dsh-team-craft)
 [![CI](https://github.com/xp-dls/dsh-team-craft/actions/workflows/ci.yml/badge.svg)](https://github.com/xp-dls/dsh-team-craft/actions/workflows/ci.yml)
@@ -43,7 +43,7 @@ English | [简体中文](docs/readme/README_zh.md)
 
 | Runtime | Supported Runtime Version | Session Creation | Isolation |
 | --- | --- | --- | --- |
-| **DSH Native** | DeepSeek Harness `>= 0.2.2-rc.5 < 0.2.3` | Host directly creates and persists native DSH sessions with multi-turn continuity and per-member model overrides | Private preset registry + per-member isolated skill group + role-based tool allow-list + isolated Git worktree / file lease |
+| **DSH Native** | DeepSeek Harness `>= 0.2.2-rc.5 < 0.5.0` | Host directly creates and persists native DSH sessions with multi-turn continuity and per-member model overrides | Private preset registry + per-member isolated skill group + role-based tool allow-list + isolated Git worktree / file lease |
 | **Codex CLI** | Codex CLI (requires `app-server --stdio`) | Long-lived `codex app-server --stdio` process creating and resuming multi-turn sessions via `thread/start` and `thread/resume` | Isolated Git worktree / file lease; member skills materialized under `.agents/skills` and invisibly excluded via `.git/info/exclude`, plus sandbox & approval policies |
 | **Antigravity** | Antigravity CLI (`agy`, requires `acp` & `--add-dir`) | Standard ACP sessions via `agy acp`, maintaining multi-turn context with `session/new` and `session/resume` | Role instructions & skills written to an external runtime directory mounted via `--add-dir` (zero workspace pollution), plus Git worktree / file lease & approval controls |
 | **Claude Code** | Claude Code CLI `>= 2.1.356` | Bidirectional `stream-json` mode with persistent multi-turn sessions via `--session-id` / `--resume` | `--strict-mcp-config` restricting MCP servers to member scope + external `--add-dir` role context + Git worktree / file lease & permission mode controls |
@@ -53,7 +53,7 @@ English | [简体中文](docs/readme/README_zh.md)
 
 ### Prerequisites
 
-- **DeepSeek Harness**: `>= 0.2.2-rc.5 < 0.2.3`
+- **DeepSeek Harness**: `>= 0.2.2-rc.5 < 0.5.0`
 - **Node.js**: `>= 22.13.0`
 - **pnpm**: `11.x` (for building from source)
 

@@ -8,6 +8,10 @@
 
 ## [Unreleased]
 
+### 变更
+
+- 扩展适配 DeepSeek Harness `>=0.2.2-rc.5 <0.5.0`（同时兼容 DSH `0.2.2-rc.5`、`0.3.x` 与 `0.4.0-rc.1+`、`@deepseek-ai/cordis ^4.1.0`、React `^18.2.0 || ^19.0.0`）：按宿主能力自适应原生工具注册（兼容 `ctx.tools.getAll()` 与 `ctx.tools.schemas()`、仅在 0.2.x 宿主动态挂载 `@deepseek-ai/dsh-agent-tool-presentation`、兼容 Cordis `Context.root` / `ctx.root`、为原生 `tc_*` 工具声明 `host: 'independent'`，并支持动态检测当前运行的 DSH 版本号）。
+
 ## [0.1.0-beta.1] - 2026-12-24
 
 `@magic-agents/dsh-team-craft` 首个公开测试版发布！把 DeepSeek Harness 变成你的专属 Agent 团队、使你能够指挥并协同多款主流 Agent 一起完成软件研发、数据分析、文档撰写与日常办公（适配 DeepSeek Harness `>=0.2.2-rc.5 <0.2.3`）。

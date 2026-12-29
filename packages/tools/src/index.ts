@@ -4,7 +4,7 @@
  * exact same Host handler and authorization logic as the external `team-bridge` MCP.
  */
 
-import type { Context } from '@deepseek-ai/cordis'
+import { Context } from '@deepseek-ai/cordis'
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
 import { TC_ALL_TOOL_NAMES, TC_TOOL_NAMES, type ToolResult } from '@magic-agents/dsh-team-craft/shared'
 import { TC_TOOL_SCHEMAS } from '@magic-agents/dsh-team-craft/bridge'
@@ -24,8 +24,15 @@ export type NativeToolDispatcher = (params: {
 
 const dispatcherKey = Symbol.for('@magic-agents/dsh-team-craft/native-tool-dispatcher')
 
+function resolveRootContext(ctx: Context): Record<symbol, NativeToolDispatcher | undefined> {
+  const rootKey = (Context as unknown as { readonly root?: symbol }).root
+  const bySymbol = rootKey ? (ctx as unknown as Record<symbol, object | undefined>)[rootKey] : undefined
+  const root = bySymbol ?? (ctx as unknown as { readonly root?: object }).root ?? ctx
+  return root as unknown as Record<symbol, NativeToolDispatcher | undefined>
+}
+
 export function registerNativeToolDispatcher(ctx: Context, dispatcher: NativeToolDispatcher): () => void {
-  const root = ctx.root as unknown as Record<symbol, NativeToolDispatcher | undefined>
+  const root = resolveRootContext(ctx)
   root[dispatcherKey] = dispatcher
   return () => {
     if (root[dispatcherKey] === dispatcher) {
@@ -35,7 +42,7 @@ export function registerNativeToolDispatcher(ctx: Context, dispatcher: NativeToo
 }
 
 function getDispatcher(ctx: Context): NativeToolDispatcher | undefined {
-  const root = ctx.root as unknown as Record<symbol, NativeToolDispatcher | undefined>
+  const root = resolveRootContext(ctx)
   return root[dispatcherKey]
 }
 
@@ -53,6 +60,7 @@ export function apply(ctx: Context, config: NativeToolsConfig = {}): void {
     if (!selected.has(spec.name)) continue
     const definition: ToolDefinition = {
       name: spec.name,
+      host: 'independent',
       description: spec.description,
       parameters: spec.inputSchema as ToolDefinition['parameters'],
       isConcurrencySafe: () => !spec.mutating,

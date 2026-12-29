@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Expanded plugin compatibility to DeepSeek Harness `>=0.2.2-rc.5 <0.5.0` (supporting DSH `0.2.2-rc.5`, `0.3.x`, and `0.4.0-rc.1+`, `@deepseek-ai/cordis ^4.1.0`, React `^18.2.0 || ^19.0.0`) with runtime-adaptive native tool registration (`ctx.tools.getAll()` / `ctx.tools.schemas()`, conditional legacy `@deepseek-ai/dsh-agent-tool-presentation` mounting for 0.2.x hosts, Cordis `Context.root` / `ctx.root` dual resolution, `host: 'independent'` on native `tc_*` tools, and dynamic DSH version detection).
+
 ## [0.1.0-beta.1] - 2026-12-24
 
 First public beta release of `@magic-agents/dsh-team-craft`! Turn DeepSeek Harness into your dedicated Agent team, enabling you to direct and coordinate multiple leading Agents across software engineering, data analysis, documentation, and everyday office work (compatible with DeepSeek Harness `>=0.2.2-rc.5 <0.2.3`).

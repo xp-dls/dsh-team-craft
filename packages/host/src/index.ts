@@ -1,5 +1,5 @@
 /**
- * DSH 0.2.2-rc.5 Host Plugin Entry (`@magic-agents/dsh-team-craft/host`).
+ * DSH (`>=0.2.2-rc.5 <0.5.0`) Host Plugin Entry (`@magic-agents/dsh-team-craft/host`).
  *
  * Mounts inside the isolated `team-craft-scope` Cordis group (`isolate: { agentPresets: true }`),
  * exposes the `teamCraft` TypertRemoteService for the Web UI, wires the native `tc_*` tool
@@ -7,6 +7,8 @@
  * `AgentPresetRegistry` `loader.await()` deadlocks.
  */
 
+import { readFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Context, Service } from '@deepseek-ai/cordis'
@@ -87,9 +89,11 @@ export class TeamCraftHostService extends TypertRemoteService {
     const bridgeScriptPath = resolve(repoRoot, 'packages/bridge/lib/cli.js')
     const dataDir = dshHomePath('team-craft')
 
+    const detectedDshVersion = detectRunningDshVersion(this.ctx)
+
     this.dshAdapter = new DshRuntimeAdapter({
       ctx: this.ctx,
-      dshVersion: '0.2.2-rc.5',
+      dshVersion: detectedDshVersion,
       onSessionBound: (memberId, sessionId) => this.engine.registerDshSessionBinding(memberId, sessionId),
     })
 
@@ -97,7 +101,7 @@ export class TeamCraftHostService extends TypertRemoteService {
       dataDir,
       bundledRolesDir,
       bridgeScriptPath,
-      dshVersion: '0.2.2-rc.5',
+      dshVersion: detectedDshVersion,
       adapters: {
         dsh: this.dshAdapter,
         codex: new CodexRuntimeAdapter(),
@@ -556,3 +560,32 @@ export class TeamCraftHostService extends TypertRemoteService {
 }
 
 export default TeamCraftHostService
+
+function detectRunningDshVersion(ctx: Context): string {
+  const profileCtx = (
+    ctx as unknown as { get?: (name: string) => { readonly runtimeVersion?: string } | undefined }
+  ).get?.('profileContext')
+  if (profileCtx?.runtimeVersion?.trim()) {
+    return profileCtx.runtimeVersion.trim()
+  }
+  if (process.env.DSH_CLIENT_VERSION?.trim()) {
+    return process.env.DSH_CLIENT_VERSION.trim()
+  }
+  const anchors = [
+    (ctx as unknown as { readonly baseUrl?: string }).baseUrl,
+    import.meta.url,
+  ].filter((u): u is string => typeof u === 'string' && u.length > 0)
+  for (const anchor of anchors) {
+    try {
+      const req = createRequire(anchor)
+      const pkgPath = req.resolve('@deepseek-ai/dsh-agent/package.json')
+      const pkg = JSON.parse(readFileSync(pkgPath, 'utf8')) as { version?: unknown }
+      if (typeof pkg.version === 'string' && pkg.version.trim()) {
+        return pkg.version.trim()
+      }
+    } catch {
+      // try next anchor
+    }
+  }
+  return '0.4.0-rc.1'
+}
