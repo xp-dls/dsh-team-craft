@@ -339,7 +339,7 @@ export function WorkflowPage({
         workMode,
         workflowTemplate,
         humanGateMode,
-        humanGateDescription: humanGateDescription.trim(),
+        humanGateDescription: humanGateMode === 'custom' ? humanGateDescription.trim() : '',
         maxAutoHandoffHops: Math.max(1, maxAutoHandoffHops),
         maxTaskRejections: Math.max(1, maxTaskRejections),
         workflowContent,
@@ -370,7 +370,7 @@ export function WorkflowPage({
         description: tplDesc.trim(),
         content: workflowContent,
         defaultHumanGateMode: humanGateMode,
-        defaultHumanGateDescription: humanGateDescription.trim(),
+        defaultHumanGateDescription: humanGateMode === 'custom' ? humanGateDescription.trim() : '',
       })
       setWorkflowTemplate(saved.id)
       setTplName('')
@@ -685,39 +685,45 @@ export function WorkflowPage({
                     value={humanGateMode}
                     onChange={e => setHumanGateMode(e.target.value as HumanGateMode)}
                   >
-                    <option value="milestones">{t('settingsHumanGateMilestones')}</option>
+                    <option value="milestones">
+                      {workflowTemplate === 'triad-contract'
+                        ? t('settingsHumanGateMilestonesTriad')
+                        : t('settingsHumanGateMilestones')}
+                    </option>
                     <option value="exceptions_only">{t('settingsHumanGateExceptions')}</option>
                     <option value="custom">{t('settingsHumanGateCustom')}</option>
                   </select>
                 </div>
 
-                <div style={{ marginBottom: 8 }}>
-                  <label htmlFor="tc-workflow-human-gate-desc" className={styles.muted}>
-                    {t('settingsHumanGateDescLabel')}
-                  </label>
-                  <textarea
-                    id="tc-workflow-human-gate-desc"
-                    className={styles.textarea}
-                    style={{ marginTop: 4 }}
-                    rows={3}
-                    disabled={!editingWorkflow}
-                    value={humanGateDescription}
-                    onChange={e => setHumanGateDescription(e.target.value)}
-                    placeholder={t('settingsHumanGateDescPlaceholder')}
-                  />
-                  {humanGateMode === 'custom' && !humanGateDescription.trim() && (
-                    <div
-                      data-tc-human-gate-empty-hint=""
-                      style={{
-                        marginTop: 6,
-                        fontSize: 12,
-                        color: 'var(--dsw-alias-state-warning-primary, #9a6700)',
-                      }}
-                    >
-                      {t('settingsHumanGateCustomEmptyHint')}
-                    </div>
-                  )}
-                </div>
+                {humanGateMode === 'custom' && (
+                  <div style={{ marginBottom: 8 }}>
+                    <label htmlFor="tc-workflow-human-gate-desc" className={styles.muted}>
+                      {t('settingsHumanGateDescLabel')}
+                    </label>
+                    <textarea
+                      id="tc-workflow-human-gate-desc"
+                      className={styles.textarea}
+                      style={{ marginTop: 4 }}
+                      rows={3}
+                      disabled={!editingWorkflow}
+                      value={humanGateDescription}
+                      onChange={e => setHumanGateDescription(e.target.value)}
+                      placeholder={t('settingsHumanGateDescPlaceholder')}
+                    />
+                    {!humanGateDescription.trim() && (
+                      <div
+                        data-tc-human-gate-empty-hint=""
+                        style={{
+                          marginTop: 6,
+                          fontSize: 12,
+                          color: 'var(--dsw-alias-state-warning-primary, #9a6700)',
+                        }}
+                      >
+                        {t('settingsHumanGateCustomEmptyHint')}
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 <div className={styles.row}>
                   <div style={{ flex: 1, minWidth: 160 }}>

@@ -558,9 +558,11 @@ export const en = {
   settingsWorkflowApplyTemplateBtn: 'Load Template',
   settingsHumanGateModeLabel: 'Human Confirmation Gate',
   settingsHumanGateMilestones: 'Key Milestones (Pause for @human at PRD / Architecture / Final Acceptance)',
+  settingsHumanGateMilestonesTriad:
+    'Key Milestones (Pause for @human ONLY at upfront Contract sign-off & Final Audit acceptance)',
   settingsHumanGateExceptions: 'End-to-End Automatic (Escalate to @human only on blockers / limit hits)',
-  settingsHumanGateCustom: 'Natural-Language Rules Only (Members decide by description below)',
-  settingsHumanGateDescLabel: 'Natural-Language Human Confirmation Rules (optional in any mode)',
+  settingsHumanGateCustom: 'Custom',
+  settingsHumanGateDescLabel: 'Custom Human Confirmation Rules (natural-language criteria for members)',
   settingsHumanGateDescPlaceholder:
     'e.g. Always request @human confirmation before DB schema changes, external API breaking changes, or final release merge.',
   settingsHumanGateCustomEmptyHint:
@@ -1127,9 +1129,11 @@ export const zh: Record<I18nKey, string> = {
   settingsWorkflowApplyTemplateBtn: '载入模板',
   settingsHumanGateModeLabel: '人工确认节点策略（Human Gate）',
   settingsHumanGateMilestones: '关键里程碑人工确认（PRD / 架构设计 / 最终验收前停下等 @用户 确认）',
+  settingsHumanGateMilestonesTriad:
+    '关键里程碑人工确认（仅在前期契约签字 contract 与最终证据验收 final_audit 前停下等 @用户 确认）',
   settingsHumanGateExceptions: '端到端自动推进（仅阻塞、歧义或超限时找 @用户）',
-  settingsHumanGateCustom: '完全按下方自然语言规则由成员自主判断',
-  settingsHumanGateDescLabel: '自然语言人工确认规则（任意模式下均可补充说明，由各成员自行判断是否发起确认任务）',
+  settingsHumanGateCustom: '自定义',
+  settingsHumanGateDescLabel: '自定义人工确认规则（自然语言描述，由各成员按此规则判断是否发起确认任务）',
   settingsHumanGateDescPlaceholder:
     '例如：涉及数据库表结构变更、对外 API 协议改动、第三方付费调用以及最终合并发布前，必须先发起人工确认任务；其余实现细节由团队自行决策。',
   settingsHumanGateCustomEmptyHint:

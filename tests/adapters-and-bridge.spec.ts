@@ -84,6 +84,7 @@ import {
   TeamBridgeServer,
   TeamCraftEngine,
   buildDynamicDeliveryPrompt,
+  describeHumanGatePolicy,
   extractMentions,
   planMemberDeliveryBuckets,
   type TeammateRosterEntry,
@@ -5286,7 +5287,8 @@ New Models
       expect(switchedSnap.workflowContent).toContain('Triad Contract Collaboration Playbook')
       expect(switchedSnap.workflowContent).not.toMatch(/\bgit\b|worktree/i)
 
-      // 3. Git Triad Contract project retains Git worktree / git commit / git diff descriptions
+      // 3. Git Triad Contract project retains Git worktree / git commit / git diff / review_merge rules
+      //    and uses native milestones two-gate policy without prefilling humanGateDescription
       const gitTriadTeam = await engine.initTeam({
         workspaceId: 'ws-git-triad',
         name: 'Git Triad',
@@ -5296,8 +5298,20 @@ New Models
       const gitTriadSnap = await engine.getSnapshot(gitTriadTeam.id)
       expect(gitTriadSnap.workspaceIsGitRepo).toBe(true)
       expect(gitTriadSnap.settings.workspaceIsGitRepo).toBe(true)
+      expect(gitTriadSnap.settings.humanGateMode).toBe('milestones')
+      expect(gitTriadSnap.settings.humanGateDescription).toBe('')
+      expect(gitTriadSnap.workflowContent).toContain('## Git, Worktree & Review/Merge Hygiene')
+      expect(gitTriadSnap.workflowContent).toContain('Isolated Worktree Branches')
       expect(gitTriadSnap.workflowContent).toContain('git commit')
       expect(gitTriadSnap.workflowContent).toContain('git diff --stat')
+      expect(gitTriadSnap.workflowContent).toContain('review_merge')
+
+      const triadMilestonePolicy = describeHumanGatePolicy('milestones', 'stale custom text', 'triad-contract')
+      expect(triadMilestonePolicy).toContain('stage: "contract"')
+      expect(triadMilestonePolicy).toContain('stage: "final_audit"')
+      expect(triadMilestonePolicy).not.toContain('stale custom text')
+      expect(describeHumanGatePolicy('exceptions_only', 'stale custom text', 'triad-contract')).not.toContain('stale custom text')
+      expect(describeHumanGatePolicy('custom', 'Confirm DB migrations only', 'triad-contract')).toContain('Confirm DB migrations only')
     } finally {
       await engine.stop()
     }

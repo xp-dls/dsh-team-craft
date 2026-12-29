@@ -106,6 +106,7 @@ import {
 import { projectMembersMemoryRoot, TeamCraftStoreRouter } from './store-router.js'
 import {
   deleteCustomWorkflowTemplate,
+  describeHumanGatePolicy,
   formatWorkflowPromptSection,
   getBuiltinWorkflowTemplate,
   getWorkflowTemplate,
@@ -774,9 +775,11 @@ export class TeamCraftEngine {
       const resolvedHumanGateMode =
         params.humanGateMode ?? resolvedTpl?.defaultHumanGateMode ?? DEFAULT_TEAM_SETTINGS.humanGateMode
       const resolvedHumanGateDesc =
-        params.humanGateDescription !== undefined
-          ? params.humanGateDescription.trim()
-          : resolvedTpl?.defaultHumanGateDescription ?? ''
+        resolvedHumanGateMode === 'custom'
+          ? params.humanGateDescription !== undefined
+            ? params.humanGateDescription.trim()
+            : resolvedTpl?.defaultHumanGateDescription ?? ''
+          : ''
 
       const resolvedVerificationCommands =
         params.verificationCommands !== undefined
@@ -3188,7 +3191,12 @@ export class TeamCraftEngine {
             workflow: {
               template: settings.workflowTemplate,
               humanGateMode: settings.humanGateMode,
-              humanGateDescription: settings.humanGateDescription,
+              humanGateDescription: settings.humanGateMode === 'custom' ? settings.humanGateDescription : '',
+              humanGatePolicy: describeHumanGatePolicy(
+                settings.humanGateMode,
+                settings.humanGateDescription,
+                settings.workflowTemplate,
+              ),
               maxAutoHandoffHops: settings.maxAutoHandoffHops,
               maxTaskRejections: settings.maxTaskRejections,
               content: workflowContent,

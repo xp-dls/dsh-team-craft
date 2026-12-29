@@ -134,6 +134,12 @@ Shield \`@human\` from noisy intermediate chatter. Human review occurs ONLY at t
 
 ## Shared Blackboard Discipline
 - Broadcast interface/schema changes or critical pitfalls via \`tc_blackboard_post(topic, summary, breaking: true)\` so teammates receive active alerts.
+
+## Git, Worktree & Review/Merge Hygiene
+- **Isolated Worktree Branches**: Every member works exclusively inside their own isolated Git worktree branch — never commit directly to the main branch or edit files inside another teammate's worktree.
+- **Mandatory \`git commit\` Before Handoff / Submit**: Before calling \`tc_handoff\` or \`tc_task_update(action: "submit")\`, ALWAYS \`git add\` and \`git commit\` all completed deliverables (contract documents, source code, independent validator tests, and preserved verification evidence) on your branch so zero uncommitted or untracked deliverable files are left behind.
+- **Cross-Worktree Commit Relay**: Downstream teammates (Builder reading the signed contract, Validator auditing Builder's implementation, Auditor spot-checking Validator's tests & evidence) inspect or sync upstream changes via the \`sourceBranch\` / \`sourceCommitSha\` recorded on the task/handoff (\`git show <commitSha>:<path>\`, \`git diff\`, or \`git merge <commitSha>\`) without modifying the main branch.
+- **Dedicated \`review_merge\` Tasks & No Self-Review**: Every stage deliverable commit and merge MUST go through a dedicated \`review_merge\` task (\`tc_handoff(createReviewTask: true, artifacts: [...])\` or \`tc_task_create(kind: "review_merge")\`) reviewed by another non-author teammate or \`@human\`. Authors may never review or approve their own commits; final merge into the project main branch is triggered by \`@human\` on the Task Board after \`final_audit\` approval.
 `
 
 const TRIAD_CONTRACT_NO_GIT_TEMPLATE = `# Triad Contract Collaboration Playbook (Auditor / Builder / Validator)
@@ -237,8 +243,7 @@ export const BUILTIN_WORKFLOW_TEMPLATE_RECORDS: readonly WorkflowTemplateRecord[
     builtin: true,
     content: TRIAD_CONTRACT_TEMPLATE,
     defaultHumanGateMode: 'milestones',
-    defaultHumanGateDescription:
-      'Only require @human confirmation at two crisp gates: (1) upfront Contract sign-off (stage: contract) and (2) evidence-backed Final Audit acceptance (stage: final_audit).',
+    defaultHumanGateDescription: '',
     updatedAt: '2026-01-01T00:00:00.000Z',
   },
 ])
@@ -404,19 +409,25 @@ export async function deleteCustomWorkflowTemplate(templatesDir: string, id: str
   await rm(targetFile, { force: true })
 }
 
-export function describeHumanGatePolicy(mode: HumanGateMode, customDescription?: string): string {
+export function describeHumanGatePolicy(
+  mode: HumanGateMode,
+  customDescription?: string,
+  workflowTemplate?: WorkflowTemplateId,
+): string {
+  if (mode === 'milestones') {
+    if (workflowTemplate === 'triad-contract') {
+      return 'Milestones Gate (Triad Contract): Pause and request `@human` confirmation (`tc_handoff` to `human`) ONLY at two crisp gates: (1) upfront Contract sign-off (`stage: "contract"`) and (2) evidence-backed Final Audit acceptance (`stage: "final_audit"`). Do NOT mention `@human` for intermediate build or validation handoffs.'
+    }
+    return 'Milestones Gate: Pause and request `@human` confirmation (`tc_handoff` to `human`) ONLY at major milestones (e.g. PRD approval, architecture sign-off, final delivery/merge acceptance) before advancing; do NOT mention `@human` for routine peer-to-peer handoffs.'
+  }
+  if (mode === 'exceptions_only') {
+    return 'Exceptions-Only Gate: Advance automatically across stages end-to-end; do NOT mention `@human` for routine peer-to-peer work. Request `@human` confirmation (`tc_handoff` to `human`) ONLY when blocked, ambiguous, high-risk, or exceeding rejection/hop limits.'
+  }
   const note = (customDescription ?? '').trim()
-  if (mode === 'custom' && !note) {
+  if (!note) {
     return 'Exceptions-Only Gate (auto-fallback because custom criteria are empty): Advance automatically across stages end-to-end; do NOT mention `@human` or request human confirmation for routine intermediate work. Request `@human` confirmation (`tc_handoff` to `human`) ONLY when blocked, facing unresolvable ambiguity, performing high-risk destructive actions, or hitting guardrail limits.'
   }
-  const base =
-    mode === 'milestones'
-      ? 'Milestones Gate: Pause and request `@human` confirmation (`tc_handoff` to `human`) ONLY at major milestones (e.g. PRD approval, architecture sign-off, final delivery/merge acceptance) before advancing; do NOT mention `@human` for routine peer-to-peer handoffs.'
-      : mode === 'exceptions_only'
-        ? 'Exceptions-Only Gate: Advance automatically across stages end-to-end; do NOT mention `@human` for routine peer-to-peer work. Request `@human` confirmation (`tc_handoff` to `human`) ONLY when blocked, ambiguous, high-risk, or exceeding rejection/hop limits.'
-        : 'Custom Natural-Language Gate: Evaluate the user-defined criteria below strictly and initiate a `@human` confirmation task (`tc_handoff` to `human`) ONLY when those criteria are met; do NOT mention `@human` casually outside those criteria.'
-
-  return note ? `${base}\nUser Human-Gate Criteria: ${note}` : base
+  return `Custom Natural-Language Gate: Evaluate the user-defined criteria below strictly and initiate a \`@human\` confirmation task (\`tc_handoff\` to \`human\`) ONLY when those criteria are met; do NOT mention \`@human\` casually outside those criteria.\nUser Human-Gate Criteria: ${note}`
 }
 
 export async function readTeamWorkflowContent(
@@ -467,7 +478,7 @@ export function formatWorkflowPromptSection(settings: TeamSettings, workflowCont
 
   const lines = [
     `Template: ${settings.workflowTemplate}`,
-    `HumanGate: ${describeHumanGatePolicy(settings.humanGateMode, settings.humanGateDescription)}`,
+    `HumanGate: ${describeHumanGatePolicy(settings.humanGateMode, settings.humanGateDescription, settings.workflowTemplate)}`,
     `Guardrails: maxAutoHandoffHops=${settings.maxAutoHandoffHops}, maxTaskRejections=${settings.maxTaskRejections}`,
   ]
   if (settings.workflowTemplate === 'triad-contract') {

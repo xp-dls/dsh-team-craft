@@ -754,9 +754,18 @@ describe('TeamCraftApp Multi-Project Sidebar & Pages Web UI', () => {
 
     fireEvent.change(templateSelect, { target: { value: 'triad-contract' } })
     expect(playbookTextarea.value).toContain('Triad Contract Collaboration Playbook')
+    expect(playbookTextarea.value).toContain('## Git, Worktree & Review/Merge Hygiene')
+    // Non-custom human gate modes must not render the natural-language rule textarea
+    expect(humanGateSelect.value).toBe('milestones')
+    expect(Array.from(humanGateSelect.options).find(o => o.value === 'custom')?.textContent).toBe('Custom')
+    expect(Array.from(humanGateSelect.options).find(o => o.value === 'milestones')?.textContent).toContain('Contract sign-off')
+    expect(screen.queryByLabelText('Custom Human Confirmation Rules (natural-language criteria for members)')).toBeNull()
+
+    fireEvent.change(humanGateSelect, { target: { value: 'exceptions_only' } })
+    expect(screen.queryByLabelText('Custom Human Confirmation Rules (natural-language criteria for members)')).toBeNull()
 
     fireEvent.change(humanGateSelect, { target: { value: 'custom' } })
-    fireEvent.change(screen.getByLabelText('Natural-Language Human Confirmation Rules (optional in any mode)'), {
+    fireEvent.change(screen.getByLabelText('Custom Human Confirmation Rules (natural-language criteria for members)'), {
       target: { value: 'Confirm DB migrations and release merges with @human' },
     })
     fireEvent.click(saveWorkflowBtn)

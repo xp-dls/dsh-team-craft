@@ -123,6 +123,12 @@ Shield \`@human\` from noisy intermediate chatter. Human review occurs ONLY at t
 
 ## Shared Blackboard Discipline
 - Broadcast interface/schema changes or critical pitfalls via \`tc_blackboard_post(topic, summary, breaking: true)\` so teammates receive active alerts.
+
+## Git, Worktree & Review/Merge Hygiene
+- **Isolated Worktree Branches**: Every member works exclusively inside their own isolated Git worktree branch — never commit directly to the main branch or edit files inside another teammate's worktree.
+- **Mandatory \`git commit\` Before Handoff / Submit**: Before calling \`tc_handoff\` or \`tc_task_update(action: "submit")\`, ALWAYS \`git add\` and \`git commit\` all completed deliverables (contract documents, source code, independent validator tests, and preserved verification evidence) on your branch so zero uncommitted or untracked deliverable files are left behind.
+- **Cross-Worktree Commit Relay**: Downstream teammates (Builder reading the signed contract, Validator auditing Builder's implementation, Auditor spot-checking Validator's tests & evidence) inspect or sync upstream changes via the \`sourceBranch\` / \`sourceCommitSha\` recorded on the task/handoff (\`git show <commitSha>:<path>\`, \`git diff\`, or \`git merge <commitSha>\`) without modifying the main branch.
+- **Dedicated \`review_merge\` Tasks & No Self-Review**: Every stage deliverable commit and merge MUST go through a dedicated \`review_merge\` task (\`tc_handoff(createReviewTask: true, artifacts: [...])\` or \`tc_task_create(kind: "review_merge")\`) reviewed by another non-author teammate or \`@human\`. Authors may never review or approve their own commits; final merge into the project main branch is triggered by \`@human\` on the Task Board after \`final_audit\` approval.
 `,
 }
 
@@ -211,8 +217,7 @@ export const CLIENT_BUILTIN_WORKFLOW_RECORDS: readonly WorkflowTemplateRecord[] 
     builtin: true,
     content: CLIENT_WORKFLOW_PRESETS['triad-contract'],
     defaultHumanGateMode: 'milestones',
-    defaultHumanGateDescription:
-      'Only require @human confirmation at two crisp gates: (1) upfront Contract sign-off (stage: contract) and (2) evidence-backed Final Audit acceptance (stage: final_audit).',
+    defaultHumanGateDescription: '',
     updatedAt: '2026-01-01T00:00:00.000Z',
   },
 ]
