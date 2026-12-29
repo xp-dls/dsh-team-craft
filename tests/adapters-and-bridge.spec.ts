@@ -1226,15 +1226,19 @@ workspace:
       const dev = await engine.addMember({ teamId: team.id, roleId: 'senior-developer', runtime: 'codex', handle: 'dev-1' })
       const qa = await engine.addMember({ teamId: team.id, roleId: 'senior-developer', runtime: 'codex', handle: 'qa-1' })
 
-      // 1. Trigger pm-1 -> verify Workflow + HumanGate injected into dynamic prompt and tc_context
+      // 1. Trigger pm-1 -> verify Workflow + HumanGate sunk into session stableInstructions, compact ref in dynamic prompt, and full content in tc_context
       await engine.postHumanMessage({ teamId: team.id, body: '@pm-1 start feature delivery' })
       for (let i = 0; i < 60; i++) {
         if (engine.store.listRuns(team.id, pm.id)[0]?.status === 'completed') break
         await new Promise(r => setTimeout(r, 25))
       }
+      const pmMat = fakeCodex.materialized.find(m => m.member.id === pm.id)!
+      expect(pmMat.stableInstructions).toContain('# Project Workflow & Human-Gate Policy (.team-craft/WORKFLOW.md)')
+      expect(pmMat.stableInstructions).toContain('Template: software-delivery')
+      expect(pmMat.stableInstructions).toContain('Always request @human confirmation before database schema changes or final merge.')
       expect(capturedPrompt).toContain('Workflow:')
-      expect(capturedPrompt).toContain('Template: software-delivery')
-      expect(capturedPrompt).toContain('Always request @human confirmation before database schema changes or final merge.')
+      expect(capturedPrompt).toContain('template=software-delivery')
+      expect(capturedPrompt).toContain('in session instructions')
 
       const ctxRes = await engine.executeToolCall(pm.id, 'tc_context', {})
       expect(ctxRes.ok).toBe(true)
@@ -1642,15 +1646,18 @@ workspace:
       const snap1 = await engine.getSnapshot(team.id)
       expect(snap1.projectSpecContent).toBe(diskSpec)
 
-      // 2. Waking a member injects `ProjectSpec:` into its dynamic prompt and `tc_context` returns `projectSpec`
+      // 2. Waking a member sinks `ProjectSpec` into session stableInstructions, puts compact ref in dynamic prompt, and `tc_context` returns `projectSpec`
       const dev = await engine.addMember({ teamId: team.id, roleId: 'senior-developer', runtime: 'codex', handle: 'dev-spec' })
       await engine.postHumanMessage({ teamId: team.id, body: '@dev-spec inspect project structure' })
       for (let i = 0; i < 60; i++) {
         if (engine.store.listRuns(team.id, dev.id)[0]?.status === 'completed') break
         await new Promise(r => setTimeout(r, 25))
       }
+      const devMat = fakeCodex.materialized.find(m => m.member.id === dev.id)!
+      expect(devMat.stableInstructions).toContain('# Project Specification (.team-craft/PROJECT.md)')
+      expect(devMat.stableInstructions).toContain('# Project Specification: Demo App')
       expect(capturedPrompt).toContain('ProjectSpec:')
-      expect(capturedPrompt).toContain('# Project Specification: Demo App')
+      expect(capturedPrompt).toContain('in session instructions')
 
       const ctxRes = await engine.executeToolCall(dev.id, 'tc_context', {})
       expect(ctxRes.ok).toBe(true)
@@ -4133,7 +4140,9 @@ workspace:
         if ((deliveredPrompts.get(pm.id)?.length ?? 0) >= 1 && engine.store.listRuns(team.id, pm.id)[0]?.status === 'completed') break
         await new Promise(r => setTimeout(r, 25))
       }
-      expect(deliveredPrompts.get(pm.id)![0]).toContain('Exceptions-Only Gate (auto-fallback because custom criteria are empty)')
+      const pmMat = fakeCodex.materialized.find(m => m.member.id === pm.id)!
+      expect(pmMat.stableInstructions).toContain('Exceptions-Only Gate (auto-fallback because custom criteria are empty)')
+      expect(deliveredPrompts.get(pm.id)![0]).toContain('in session instructions')
 
       // 2. Objective progress resets noProgressHops (more than 8 progress steps succeed up to total safety cap 32)
       await engine.postHumanMessage({ teamId: team.id, body: 'reset hops for progress test' })
@@ -5180,12 +5189,13 @@ New Models
       expect(fakeCodex.deliveries.length).toBeGreaterThan(deliveryCountBefore)
       const matForNonGitAuditor = fakeCodex.materialized.find(m => m.member.id === ngAuditor.id)!
       expect(matForNonGitAuditor.stableInstructions).not.toMatch(/\bgit\b|worktree/i)
+      expect(matForNonGitAuditor.stableInstructions).toContain('Independently spot-check')
+      expect(matForNonGitAuditor.stableInstructions).toContain('submit it to the task assigner')
       const dynPromptNonGit = fakeCodex.deliveries[fakeCodex.deliveries.length - 1]!.prompt
       expect(dynPromptNonGit).toContain('Workspace:')
       expect(dynPromptNonGit).not.toContain('Worktree:')
       expect(dynPromptNonGit).not.toMatch(/\bgit\b|worktree/i)
-      expect(dynPromptNonGit).toContain('Independently spot-check')
-      expect(dynPromptNonGit).toContain('submit it to the task assigner')
+      expect(dynPromptNonGit).toContain('in session instructions')
 
       // Run end-to-end Triad workflow in Non-Git project (contract -> multi-builder subtasks -> validate -> final_audit)
       await writeFile(join(nonGitWsTriad, 'contract.md'), '# Contract\n- AC1: deliverable.txt exists\n', 'utf8')
@@ -5318,6 +5328,181 @@ New Models
       expect(triadMilestonePolicy).not.toContain('stale custom text')
       expect(describeHumanGatePolicy('exceptions_only', 'stale custom text', 'triad-contract')).not.toContain('stale custom text')
       expect(describeHumanGatePolicy('custom', 'Confirm DB migrations only', 'triad-contract')).toContain('Confirm DB migrations only')
+    } finally {
+      await engine.stop()
+    }
+  })
+
+  it('sinks WORKFLOW.md and PROJECT.md into session-level stableInstructions and hot-updates dynamically on hash change across live turns and ACP resume', async () => {
+    const dataDir = await makeTempDir('tc-sink-data-')
+    const wsDir = await makeTempDir('tc-sink-ws-')
+    await mkdir(join(wsDir, 'src'), { recursive: true })
+    await writeFile(join(wsDir, 'src', 'app.ts'), 'export const v = 1\n', 'utf8')
+
+    const codexDeliveries = new Map<string, string[]>()
+    const agyDeliveries = new Map<string, string[]>()
+
+    const fakeCodex = new FakeRuntimeAdapter('codex', async (session, batch, queue) => {
+      const list = codexDeliveries.get(session.memberId) ?? []
+      list.push(batch.prompt)
+      codexDeliveries.set(session.memberId, list)
+      queue.push({ type: 'message.final', text: 'Codex done.' })
+    })
+    const fakeAgy = new FakeRuntimeAdapter('antigravity', async (session, batch, queue) => {
+      const list = agyDeliveries.get(session.memberId) ?? []
+      list.push(batch.prompt)
+      agyDeliveries.set(session.memberId, list)
+      queue.push({ type: 'message.final', text: 'Agy done.' })
+    })
+
+    const engine = new TeamCraftEngine({
+      dataDir,
+      bundledRolesDir: resolve(import.meta.dirname, '..', 'roles'),
+      bridgeScriptPath: resolve(import.meta.dirname, '..', 'packages/bridge/src/cli.ts'),
+      adapters: { codex: fakeCodex, antigravity: fakeAgy },
+    })
+
+    const waitRunCount = async (teamId: string, memberId: string, expected: number) => {
+      for (let i = 0; i < 80; i++) {
+        const completed = engine.store.listRuns(teamId, memberId).filter(r => r.status === 'completed').length
+        if (completed >= expected) return
+        await new Promise(r => setTimeout(r, 25))
+      }
+      throw new Error(`Timed out waiting for ${expected} completed runs for ${memberId}`)
+    }
+
+    await engine.start()
+    try {
+      const team = await engine.initTeam({
+        workspaceId: 'ws-sink-hash',
+        name: 'Sink Hash Team',
+        workspacePath: wsDir,
+        workflowTemplate: 'triad-contract',
+      })
+      await engine.saveProjectSpec(team.id, '# Project Specification: Sink Hash Team\n- Rule V1: keep modules small\n')
+
+      const codexDev = await engine.addMember({ teamId: team.id, roleId: 'triad-builder', runtime: 'codex', handle: 'codex-b' })
+      const agyDev = await engine.addMember({ teamId: team.id, roleId: 'triad-builder', runtime: 'antigravity', handle: 'agy-b' })
+
+      // 1. Fresh start (Turn 1): both PROJECT.md and WORKFLOW.md are sunk into stableInstructions; dynamic prompt stays compact
+      await engine.postHumanMessage({ teamId: team.id, body: '@codex-b @agy-b turn 1 start' })
+      await waitRunCount(team.id, codexDev.id, 1)
+      await waitRunCount(team.id, agyDev.id, 1)
+
+      const codexMat1 = fakeCodex.materialized.find(m => m.member.id === codexDev.id)!
+      expect(codexMat1.stableInstructions).toContain('# Project Specification (.team-craft/PROJECT.md)')
+      expect(codexMat1.stableInstructions).toContain('Rule V1: keep modules small')
+      expect(codexMat1.stableInstructions).toContain('# Project Workflow & Human-Gate Policy (.team-craft/WORKFLOW.md)')
+      expect(codexMat1.stableInstructions).toContain('Triad Contract Collaboration Playbook')
+
+      const codexTurn1 = codexDeliveries.get(codexDev.id)![0]!
+      expect(codexTurn1).toContain('ProjectSpec:')
+      expect(codexTurn1).toContain('in session instructions')
+      expect(codexTurn1).not.toContain('Rule V1: keep modules small')
+      expect(codexTurn1).not.toContain('ProjectSpec [UPDATED]:')
+      expect(codexTurn1).toContain('Workflow:')
+      expect(codexTurn1).toContain('template=triad-contract')
+      expect(codexTurn1).not.toContain('Triad Contract Collaboration Playbook')
+      expect(codexTurn1).not.toContain('Workflow [UPDATED]:')
+
+      // Turn 2 with no changes: still compact
+      await engine.postHumanMessage({ teamId: team.id, body: '@codex-b turn 2 unchanged' })
+      await waitRunCount(team.id, codexDev.id, 2)
+      const codexTurn2 = codexDeliveries.get(codexDev.id)![1]!
+      expect(codexTurn2).toContain('in session instructions')
+      expect(codexTurn2).not.toContain('ProjectSpec [UPDATED]:')
+      expect(codexTurn2).not.toContain('Workflow [UPDATED]:')
+
+      // 2. Mid-session edit to BOTH PROJECT.md and WORKFLOW.md -> Turn 3 hot-injects [UPDATED] full sections; Turn 4 collapses back to compact
+      await engine.saveProjectSpec(team.id, '# Project Specification: Sink Hash Team\n- Rule V2: enforce strict API schemas\n')
+      await engine.updateSettings(team.id, {
+        humanGateMode: 'custom',
+        humanGateDescription: 'Pause only before external release tags.',
+      })
+
+      await engine.postHumanMessage({ teamId: team.id, body: '@codex-b turn 3 after edits' })
+      await waitRunCount(team.id, codexDev.id, 3)
+      const codexTurn3 = codexDeliveries.get(codexDev.id)![2]!
+      expect(codexTurn3).toContain('ProjectSpec [UPDATED]:')
+      expect(codexTurn3).toContain('Rule V2: enforce strict API schemas')
+      expect(codexTurn3).toContain('Workflow [UPDATED]:')
+      expect(codexTurn3).toContain('Pause only before external release tags.')
+
+      await engine.postHumanMessage({ teamId: team.id, body: '@codex-b turn 4 stabilized' })
+      await waitRunCount(team.id, codexDev.id, 4)
+      const codexTurn4 = codexDeliveries.get(codexDev.id)![3]!
+      expect(codexTurn4).not.toContain('ProjectSpec [UPDATED]:')
+      expect(codexTurn4).not.toContain('Rule V2: enforce strict API schemas')
+      expect(codexTurn4).not.toContain('Workflow [UPDATED]:')
+      expect(codexTurn4).not.toContain('Pause only before external release tags.')
+      expect(codexTurn4).toContain('humanGate=custom')
+
+      // Clearing PROJECT.md sends one cleared notice, then omits ProjectSpec on subsequent turns
+      await engine.saveProjectSpec(team.id, '   \n')
+      await engine.postHumanMessage({ teamId: team.id, body: '@codex-b turn 5 spec cleared' })
+      await waitRunCount(team.id, codexDev.id, 5)
+      expect(codexDeliveries.get(codexDev.id)![4]).toContain('ProjectSpec [UPDATED]:')
+      expect(codexDeliveries.get(codexDev.id)![4]).toContain('.team-craft/PROJECT.md is now empty')
+
+      await engine.postHumanMessage({ teamId: team.id, body: '@codex-b turn 6 spec stays empty' })
+      await waitRunCount(team.id, codexDev.id, 6)
+      expect(codexDeliveries.get(codexDev.id)![5]).not.toContain('ProjectSpec:')
+      expect(codexDeliveries.get(codexDev.id)![5]).not.toContain('ProjectSpec [UPDATED]:')
+
+      // 3. Cross-dispose / session resume:
+      // Restore a ProjectSpec for resume tests
+      await engine.saveProjectSpec(team.id, '# Project Specification: Sink Hash Team\n- Rule V3: resume check\n')
+      await engine.postHumanMessage({ teamId: team.id, body: '@agy-b sync V3 before dispose' })
+      await waitRunCount(team.id, agyDev.id, 2)
+      expect(agyDeliveries.get(agyDev.id)![1]).toContain('ProjectSpec [UPDATED]:')
+      expect(agyDeliveries.get(agyDev.id)![1]).toContain('Rule V3: resume check')
+      expect(agyDeliveries.get(agyDev.id)![1]).toContain('Workflow [UPDATED]:')
+
+      // Dispose both sessions -> resume Antigravity with NO offline edits -> stays compact (persisted hash matches!)
+      await engine.disposeMemberSession(agyDev.id)
+      await engine.postHumanMessage({ teamId: team.id, body: '@agy-b resumed with no edits' })
+      await waitRunCount(team.id, agyDev.id, 3)
+      const agyTurn3 = agyDeliveries.get(agyDev.id)![2]!
+      expect(agyTurn3).not.toContain('ProjectSpec [UPDATED]:')
+      expect(agyTurn3).not.toContain('Workflow [UPDATED]:')
+      expect(agyTurn3).toContain('in session instructions')
+
+      // Dispose BOTH Codex & Antigravity -> edit PROJECT.md + WORKFLOW.md while sessions are offline
+      await engine.disposeMemberSession(codexDev.id)
+      await engine.disposeMemberSession(agyDev.id)
+      await engine.saveProjectSpec(team.id, '# Project Specification: Sink Hash Team\n- Rule V4: offline edit\n')
+      await engine.updateSettings(team.id, {
+        humanGateMode: 'exceptions_only',
+      })
+
+      // Resume BOTH:
+      // - Codex (native developerInstructions) refreshes stableInstructions on resume -> dynamic prompt stays compact
+      // - Antigravity (ACP first-turn prefix skipped on resume) detects persisted hash mismatch -> hot-injects [UPDATED]!
+      await engine.postHumanMessage({ teamId: team.id, body: '@codex-b @agy-b resumed after offline edits' })
+      await waitRunCount(team.id, codexDev.id, 7)
+      await waitRunCount(team.id, agyDev.id, 4)
+
+      const codexMatLatest = fakeCodex.materialized.filter(m => m.member.id === codexDev.id).at(-1)!
+      expect(codexMatLatest.stableInstructions).toContain('Rule V4: offline edit')
+      expect(codexMatLatest.stableInstructions).toContain('Exceptions-Only Gate')
+      const codexResumedPrompt = codexDeliveries.get(codexDev.id)![6]!
+      expect(codexResumedPrompt).not.toContain('ProjectSpec [UPDATED]:')
+      expect(codexResumedPrompt).not.toContain('Workflow [UPDATED]:')
+      expect(codexResumedPrompt).toContain('humanGate=exceptions_only')
+
+      const agyResumedPrompt = agyDeliveries.get(agyDev.id)![3]!
+      expect(agyResumedPrompt).toContain('ProjectSpec [UPDATED]:')
+      expect(agyResumedPrompt).toContain('Rule V4: offline edit')
+      expect(agyResumedPrompt).toContain('Workflow [UPDATED]:')
+      expect(agyResumedPrompt).toContain('Exceptions-Only Gate')
+
+      // Next Antigravity turn collapses back to compact
+      await engine.postHumanMessage({ teamId: team.id, body: '@agy-b post-resume turn 2' })
+      await waitRunCount(team.id, agyDev.id, 5)
+      const agyPostResume2 = agyDeliveries.get(agyDev.id)![4]!
+      expect(agyPostResume2).not.toContain('ProjectSpec [UPDATED]:')
+      expect(agyPostResume2).not.toContain('Workflow [UPDATED]:')
+      expect(agyPostResume2).toContain('humanGate=exceptions_only')
     } finally {
       await engine.stop()
     }

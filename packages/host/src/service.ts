@@ -54,6 +54,7 @@ import {
   type RuntimeModelsEntry,
   type RuntimeModelsSnapshot,
   type RuntimeProbeResult,
+  type RuntimeRef,
   type Task,
   type TaskDiffResult,
   type TaskKind,
@@ -83,6 +84,7 @@ import { SharedDirConflictTracker, SharedFileLeaseManager } from './file-lease.j
 import {
   buildDynamicDeliveryPrompt,
   buildStableInstructions,
+  computePromptSectionHash,
   summarizeConciseText,
   type TeammateRosterEntry,
 } from './prompt-assembler.js'
@@ -149,7 +151,42 @@ interface ActiveSessionState {
   readonly session: RuntimeSession
   readonly token?: string
   needsHandover: boolean
+  /** Stable identifier for the bound runtime session (used to correlate persisted prompt digests across resume). */
+  bindingKey: string
+  /** SHA-256 (16-hex) digest of `.team-craft/PROJECT.md` already loaded into this session ('' if empty/unloaded). */
+  deliveredProjectSpecHash: string
+  /** SHA-256 (16-hex) digest of `.team-craft/WORKFLOW.md` + policy already loaded into this session ('' if unloaded). */
+  deliveredWorkflowHash: string
   idleTimer?: ReturnType<typeof setTimeout>
+}
+
+interface SessionPromptDigestState {
+  readonly bindingKey: string
+  readonly projectSpecHash: string
+  readonly workflowHash: string
+  readonly updatedAt: string
+}
+
+const SESSION_PROMPT_STATE_FILENAME = 'session-prompt-state.json'
+
+function serializeRuntimeBindingKey(
+  runtime: RuntimeKind,
+  binding: RuntimeRef | undefined,
+  fallbackSessionId: string,
+): string {
+  const refId = binding?.sessionId ?? binding?.threadId ?? binding?.conversationId
+  return refId ? `${runtime}:${refId}` : `ephemeral:${runtime}:${fallbackSessionId}`
+}
+
+/**
+ * Runtimes that natively pass `stableInstructions` into their system/developer prompt
+ * on BOTH fresh start and session resume (`dsh` persona prefix, `codex` `developerInstructions`,
+ * `claude` `--append-system-prompt-file`).
+ * By contrast, ACP runtimes (`antigravity`, `qoder`) prepend `stableInstructions` only on turn 1
+ * and skip it on `session/resume`, so they rely on persisted prompt digests to detect offline edits.
+ */
+function isNativeSystemPromptRuntime(runtime: RuntimeKind): boolean {
+  return runtime === 'dsh' || runtime === 'codex' || runtime === 'claude'
 }
 
 const DEFAULT_MEMBER_MEMORY_TEMPLATE =
@@ -5060,13 +5097,13 @@ export class TeamCraftEngine {
     if (!active || !member.activeRunId) return
     const team = this.requireTeam(teamId)
     const role = await this.resolveRoleForMember(team, member)
-    const prompt = await this.buildPromptForBatch(team, member, role, batch)
+    const builtPrompt = await this.buildPromptForBatch(team, member, role, batch, active)
     const receipt = await active.adapter.deliver(
       active.session,
       {
         deliveryId: batch[0]!.id,
         runId: member.activeRunId,
-        prompt,
+        prompt: builtPrompt.prompt,
         messageIds: batch.flatMap(b => b.messageIds),
         threadIds: [...new Set(batch.flatMap(b => b.threadIds))],
       },
@@ -5076,6 +5113,19 @@ export class TeamCraftEngine {
     // adapters without native steer (e.g. Antigravity ACP) return accepted:false so
     // the P0 message safely remains queued at head for the immediate next turn.
     if (receipt.accepted) {
+      active.deliveredProjectSpecHash = builtPrompt.nextProjectSpecHash
+      active.deliveredWorkflowHash = builtPrompt.nextWorkflowHash
+      active.bindingKey = serializeRuntimeBindingKey(
+        member.runtime,
+        active.adapter.snapshot(active.session).binding ?? active.session.binding,
+        active.session.id,
+      )
+      await this.writeSessionPromptDigestState(teamId, member.id, {
+        bindingKey: active.bindingKey,
+        projectSpecHash: active.deliveredProjectSpecHash,
+        workflowHash: active.deliveredWorkflowHash,
+        updatedAt: new Date().toISOString(),
+      })
       await this.markDeliveriesState(teamId, batch, 'delivered')
       this.emitChange(teamId, ['members'])
     }
@@ -5166,29 +5216,46 @@ export class TeamCraftEngine {
       const blackboardPull = this.pullBlackboardUpdatesForMember(teamId, memberId)
       const remainingBuckets = this.planPendingBucketsForMember(teamId, memberId).allBuckets
       const queuedNextSection = formatQueuedNextPromptSection(remainingBuckets)
-      const prompt = await this.buildPromptForBatch(
+      const builtPrompt = await this.buildPromptForBatch(
         team,
         member,
         role,
         batch,
+        active,
         handoverSection,
         queuedNextSection,
         blackboardPull.section,
       )
+      if (this.disposed) return
       const outcomePromise = this.awaitRunCompletion(teamId, memberId, runId, active, settings)
+      // Prevent spurious UnhandledRejection if `outcomePromise` settles while `deliver` / digest persistence is in flight.
+      void outcomePromise.catch(() => undefined)
 
       await adapter.deliver(
         active.session,
         {
           deliveryId: batch[0]!.id,
           runId,
-          prompt,
+          prompt: builtPrompt.prompt,
           messageIds,
           threadIds,
         },
         'queue',
       )
       active.needsHandover = false
+      active.deliveredProjectSpecHash = builtPrompt.nextProjectSpecHash
+      active.deliveredWorkflowHash = builtPrompt.nextWorkflowHash
+      active.bindingKey = serializeRuntimeBindingKey(
+        member.runtime,
+        active.adapter.snapshot(active.session).binding ?? active.session.binding,
+        active.session.id,
+      )
+      await this.writeSessionPromptDigestState(teamId, memberId, {
+        bindingKey: active.bindingKey,
+        projectSpecHash: active.deliveredProjectSpecHash,
+        workflowHash: active.deliveredWorkflowHash,
+        updatedAt: new Date().toISOString(),
+      })
       if (blackboardPull.maxSeq > blackboardPull.prevCursor) {
         this.store.setMemberBlackboardCursor(teamId, memberId, blackboardPull.maxSeq)
       }
@@ -5406,9 +5473,15 @@ export class TeamCraftEngine {
 
     const worktreePath = activeMember.worktree?.path ?? team.workspacePath
     const isIsolatedWorktree = this.isMemberInIsolatedWorktree(team, activeMember)
-    const workspaceIsGitRepo = await this.resolveWorkspaceIsGitRepo(team)
+    const settings = this.store.getSettings(team.id)
+    const workspaceIsGitRepo = await this.resolveWorkspaceIsGitRepo(team, settings)
     const allowedTbTools = isIsolatedWorktree ? [...TC_TOOL_NAMES] : [...TC_ALL_TOOL_NAMES]
-    const stableInstructions = buildStableInstructions(role, activeMember, team, { isGitRepo: workspaceIsGitRepo })
+    const promptDocs = await this.resolveTeamPromptDocuments(team, settings, workspaceIsGitRepo)
+    const stableInstructions = buildStableInstructions(role, activeMember, team, {
+      isGitRepo: workspaceIsGitRepo,
+      ...(promptDocs.projectSpecSection ? { projectSpecSection: promptDocs.projectSpecSection } : {}),
+      workflowSection: promptDocs.workflowSection,
+    })
     const resolvedMcp = resolveMcpSecrets(role.mcp, this.resolveSecret)
     const roleWithSecrets: LoadedRolePack = { ...role, mcp: resolvedMcp }
 
@@ -5498,11 +5571,32 @@ export class TeamCraftEngine {
     }
 
     const origin = session.sessionOrigin ?? (validResumeBinding ? 'resumed' : 'fresh')
+    const bindingKey = serializeRuntimeBindingKey(activeMember.runtime, session.binding, session.id)
+    let deliveredProjectSpecHash = promptDocs.projectSpecHash
+    let deliveredWorkflowHash = promptDocs.workflowHash
+
+    if (origin === 'resumed' && !isNativeSystemPromptRuntime(activeMember.runtime)) {
+      // ACP runtimes (Antigravity / Qoder) skip `stableInstructions` when resuming an existing session.
+      // Rehydrate the last delivered hashes for this binding so any offline edits to PROJECT.md or
+      // WORKFLOW.md are hot-injected on the very next turn.
+      const persisted = await this.readSessionPromptDigestState(team.id, activeMember.id)
+      if (persisted && persisted.bindingKey === bindingKey) {
+        deliveredProjectSpecHash = persisted.projectSpecHash
+        deliveredWorkflowHash = persisted.workflowHash
+      } else {
+        deliveredProjectSpecHash = ''
+        deliveredWorkflowHash = ''
+      }
+    }
+
     const active: ActiveSessionState = {
       adapter,
       session,
       ...(issuedToken ? { token: issuedToken } : {}),
       needsHandover: origin !== 'resumed',
+      bindingKey,
+      deliveredProjectSpecHash,
+      deliveredWorkflowHash,
     }
     this.activeSessions.set(member.id, active)
     return active
@@ -5524,8 +5618,24 @@ export class TeamCraftEngine {
     let inputTokens = 0
     let outputTokens = 0
 
-    for await (const ev of active.adapter.events(active.session)) {
+    const eventStream = active.adapter.events(active.session)
+    if (!eventStream || typeof eventStream[Symbol.asyncIterator] !== 'function') {
+      return {
+        status: 'cancelled',
+        finalOutput,
+        usage: { inputTokens, outputTokens },
+      }
+    }
+
+    for await (const ev of eventStream) {
       if (ev.type === 'binding') {
+        active.bindingKey = serializeRuntimeBindingKey(active.session.runtime, ev.runtimeRef, active.session.id)
+        await this.writeSessionPromptDigestState(teamId, memberId, {
+          bindingKey: active.bindingKey,
+          projectSpecHash: active.deliveredProjectSpecHash,
+          workflowHash: active.deliveredWorkflowHash,
+          updatedAt: new Date().toISOString(),
+        })
         await this.enqueueWrite(() => {
           this.store.commitOp({
             teamId,
@@ -6069,27 +6179,109 @@ export class TeamCraftEngine {
     })
   }
 
+  private async readSessionPromptDigestState(
+    teamId: string,
+    memberId: string,
+  ): Promise<SessionPromptDigestState | undefined> {
+    const statePath = join(this.memberRuntimeDir(teamId, memberId), SESSION_PROMPT_STATE_FILENAME)
+    try {
+      const raw = await readFile(statePath, 'utf8')
+      const parsed = JSON.parse(raw) as Partial<SessionPromptDigestState>
+      if (
+        typeof parsed.bindingKey === 'string' &&
+        typeof parsed.projectSpecHash === 'string' &&
+        typeof parsed.workflowHash === 'string'
+      ) {
+        return {
+          bindingKey: parsed.bindingKey,
+          projectSpecHash: parsed.projectSpecHash,
+          workflowHash: parsed.workflowHash,
+          updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : '',
+        }
+      }
+      return undefined
+    } catch {
+      return undefined
+    }
+  }
+
+  private async writeSessionPromptDigestState(
+    teamId: string,
+    memberId: string,
+    state: SessionPromptDigestState,
+  ): Promise<void> {
+    const dir = this.memberRuntimeDir(teamId, memberId)
+    try {
+      await mkdir(dir, { recursive: true })
+      await writeFile(join(dir, SESSION_PROMPT_STATE_FILENAME), JSON.stringify(state, null, 2), 'utf8')
+    } catch {
+      // best-effort disk persistence; in-memory ActiveSessionState remains authoritative for live sessions
+    }
+  }
+
+  private async resolveTeamPromptDocuments(
+    team: Team,
+    settings: TeamSettings,
+    isGitRepo: boolean,
+  ): Promise<{
+    readonly projectSpecSection?: string
+    readonly projectSpecHash: string
+    readonly workflowSection: string
+    readonly workflowHash: string
+  }> {
+    const projectSpecContent = await readProjectSpecContent(team.workspacePath)
+    const projectSpecSection = formatProjectSpecPromptSection(projectSpecContent)
+    const projectSpecHash = computePromptSectionHash(projectSpecSection)
+    const workflowContent = await readTeamWorkflowContent(team.workspacePath, settings, this.workflowTemplatesDir, {
+      isGitRepo,
+    })
+    const workflowSection = formatWorkflowPromptSection(settings, workflowContent)
+    const workflowHash = computePromptSectionHash(workflowSection)
+    return {
+      ...(projectSpecSection ? { projectSpecSection } : {}),
+      projectSpecHash,
+      workflowSection,
+      workflowHash,
+    }
+  }
+
   private async buildPromptForBatch(
     team: Team,
     member: Member,
     role: LoadedRolePack,
     batch: readonly Delivery[],
+    active: ActiveSessionState,
     handoverSection?: string,
     queuedNextSection?: string,
     blackboardSection?: string,
-  ): Promise<string> {
+  ): Promise<{
+    readonly prompt: string
+    readonly nextProjectSpecHash: string
+    readonly nextWorkflowHash: string
+  }> {
     const wantedIds = new Set(batch.flatMap(b => b.messageIds))
     const allMsgs = this.store.listMessages(team.id, undefined, 500)
     const unreadMessages = allMsgs.filter(m => wantedIds.has(m.id))
     const activeTasks = this.store.listTasks(team.id).filter(t => t.status !== 'done')
     const settings = this.store.getSettings(team.id)
     const workspaceIsGitRepo = await this.resolveWorkspaceIsGitRepo(team, settings)
-    const projectSpecContent = await readProjectSpecContent(team.workspacePath)
-    const projectSpecSection = formatProjectSpecPromptSection(projectSpecContent)
-    const workflowContent = await readTeamWorkflowContent(team.workspacePath, settings, this.workflowTemplatesDir, {
-      isGitRepo: workspaceIsGitRepo,
-    })
-    const workflowSection = formatWorkflowPromptSection(settings, workflowContent)
+    const promptDocs = await this.resolveTeamPromptDocuments(team, settings, workspaceIsGitRepo)
+
+    // Hash-based delta hot-update: PROJECT.md & WORKFLOW.md are sunk into session-level `stableInstructions`.
+    // Only send full content dynamically when their hash changed since last delivery to this session;
+    // otherwise include a lightweight 1-line reference pointer.
+    const projectSpecChanged = promptDocs.projectSpecHash !== active.deliveredProjectSpecHash
+    const dynamicProjectSpecSection = projectSpecChanged
+      ? (promptDocs.projectSpecSection ?? '(cleared — .team-craft/PROJECT.md is now empty)')
+      : promptDocs.projectSpecSection
+        ? `[in session instructions | .team-craft/PROJECT.md | hash=${promptDocs.projectSpecHash.slice(0, 8)} — unchanged; call tc_context or read .team-craft/PROJECT.md if needed]`
+        : undefined
+
+    const workflowChanged = promptDocs.workflowHash !== active.deliveredWorkflowHash
+    const dynamicWorkflowSection = workflowChanged
+      ? promptDocs.workflowSection
+      : `[in session instructions | template=${settings.workflowTemplate} | humanGate=${settings.humanGateMode} | hash=${promptDocs.workflowHash.slice(0, 8)} — unchanged; call tc_context or read .team-craft/WORKFLOW.md if needed]`
+
     const teammates = await this.buildTeammateRoster(team, { excludeMemberId: member.id, workspaceIsGitRepo })
     const authorNames = this.buildAuthorNameMap(team.id)
     let sharedFileLockHint: string | undefined
@@ -6103,14 +6295,16 @@ export class TeamCraftEngine {
         ...(leaseLines.length > 0 ? ['Currently locked files:', ...leaseLines] : []),
       ].join('\n')
     }
-    return buildDynamicDeliveryPrompt({
+    const prompt = buildDynamicDeliveryPrompt({
       team,
       member,
       role,
       privateSpacePath: this.memberPrivateDir(team.id, member.id),
       isGitRepo: workspaceIsGitRepo,
-      ...(projectSpecSection ? { projectSpecSection } : {}),
-      workflowSection,
+      ...(dynamicProjectSpecSection ? { projectSpecSection: dynamicProjectSpecSection } : {}),
+      ...(projectSpecChanged ? { projectSpecUpdated: true } : {}),
+      workflowSection: dynamicWorkflowSection,
+      ...(workflowChanged ? { workflowUpdated: true } : {}),
       ...(handoverSection ? { handoverSection } : {}),
       ...(blackboardSection ? { blackboardSection } : {}),
       ...(queuedNextSection ? { queuedNextSection } : {}),
@@ -6120,6 +6314,11 @@ export class TeamCraftEngine {
       activeTasks,
       authorNames,
     })
+    return {
+      prompt,
+      nextProjectSpecHash: promptDocs.projectSpecHash,
+      nextWorkflowHash: promptDocs.workflowHash,
+    }
   }
 
   private async markDeliveriesState(
