@@ -463,6 +463,7 @@ export interface TeamSettings {
    */
   readonly sharedDirLockMode?: SharedDirLockMode
   readonly emergencyStopped: boolean
+  readonly workspaceIsGitRepo?: boolean
   readonly workMode?: WorkMode
   readonly workflowTemplate: WorkflowTemplateId
   readonly humanGateMode: HumanGateMode

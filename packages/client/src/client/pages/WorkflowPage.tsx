@@ -11,8 +11,8 @@ import type { ProjectSpecSubTab, TeamCraftClientApi } from '../types.js'
 import { useI18n, type TranslateFn } from '../i18n.js'
 import {
   CLIENT_BUILTIN_WORKFLOW_RECORDS,
-  CLIENT_WORKFLOW_PRESETS,
   filterTemplatesForWorkMode,
+  getClientWorkflowPreset,
   resolveProjectWorkMode,
 } from '../workflow-presets.js'
 import styles from '../styles.module.css'
@@ -52,8 +52,16 @@ export function WorkflowPage({
 
   const templates: readonly WorkflowTemplateRecord[] = useMemo(() => {
     const src = snapshot?.workflowTemplates ?? globalTemplates
-    return src && src.length > 0 ? src : CLIENT_BUILTIN_WORKFLOW_RECORDS
-  }, [snapshot?.workflowTemplates, globalTemplates])
+    if (src && src.length > 0) return src
+    if (snapshot?.workspaceIsGitRepo === false) {
+      return CLIENT_BUILTIN_WORKFLOW_RECORDS.map(tpl =>
+        tpl.id === 'freeform' || tpl.id === 'triad-contract'
+          ? { ...tpl, content: getClientWorkflowPreset(tpl.id, false) }
+          : tpl,
+      )
+    }
+    return CLIENT_BUILTIN_WORKFLOW_RECORDS
+  }, [snapshot?.workflowTemplates, snapshot?.workspaceIsGitRepo, globalTemplates])
 
   // Sub-tab 1: Project Specification (.team-craft/PROJECT.md)
   const [editingSpec, setEditingSpec] = useState(false)
@@ -82,7 +90,9 @@ export function WorkflowPage({
   const [maxDebateRounds, setMaxDebateRounds] = useState(snapshot?.settings.maxDebateRounds ?? 2)
   const [detectingCommands, setDetectingCommands] = useState(false)
   const [workflowContent, setWorkflowContent] = useState(
-    snapshot?.workflowContent ?? snapshot?.settings.workflowContent ?? CLIENT_WORKFLOW_PRESETS.freeform,
+    snapshot?.workflowContent ??
+      snapshot?.settings.workflowContent ??
+      getClientWorkflowPreset('freeform', snapshot?.workspaceIsGitRepo !== false),
   )
   const [savingWorkflow, setSavingWorkflow] = useState(false)
   const [workflowSavedMsg, setWorkflowSavedMsg] = useState<string | null>(null)
@@ -141,7 +151,7 @@ export function WorkflowPage({
       snapshot.workflowContent ??
         snapshot.settings.workflowContent ??
         matched?.content ??
-        CLIENT_WORKFLOW_PRESETS.freeform,
+        getClientWorkflowPreset('freeform', snapshot.workspaceIsGitRepo !== false),
     )
   }
 
@@ -249,6 +259,7 @@ export function WorkflowPage({
       setWorkflowSavedMsg(null)
       return
     }
+    const isGitRepo = snapshot?.workspaceIsGitRepo !== false
     const matched = templates.find(item => item.id === nextId)
     if (matched) {
       applyTemplateToEditor(matched)
@@ -258,7 +269,7 @@ export function WorkflowPage({
       nextId === 'parallel-research' ||
       nextId === 'triad-contract'
     ) {
-      setWorkflowContent(CLIENT_WORKFLOW_PRESETS[nextId])
+      setWorkflowContent(getClientWorkflowPreset(nextId, isGitRepo))
       setWorkflowSavedMsg(null)
     }
     if (
@@ -306,7 +317,7 @@ export function WorkflowPage({
           applyTemplateToEditor(freeform)
         } else {
           setWorkflowTemplate('freeform')
-          setWorkflowContent(CLIENT_WORKFLOW_PRESETS.freeform)
+          setWorkflowContent(getClientWorkflowPreset('freeform', snapshot?.workspaceIsGitRepo !== false))
         }
       }
     }

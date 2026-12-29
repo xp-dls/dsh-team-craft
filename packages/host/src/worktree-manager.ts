@@ -91,6 +91,11 @@ export class WorktreeManager {
    */
   async isGitRepoRoot(workspacePath: string): Promise<boolean> {
     try {
+      await stat(join(workspacePath, '.git'))
+    } catch {
+      return false
+    }
+    try {
       const { stdout } = await runGit(workspacePath, ['rev-parse', '--show-toplevel'])
       if (!stdout) return false
       return (await canonicalPath(stdout)) === (await canonicalPath(workspacePath))

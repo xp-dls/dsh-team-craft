@@ -2,7 +2,7 @@ apiVersion: team-craft/v1
 kind: Role
 id: triad-auditor
 name: 三元审核者 (Auditor)
-description: 负责接收人类需求、制定可量化契约与验收标准，并在构建与验证闭环后基于客观证据完成终审并提交人类验收
+description: 负责接收人类需求、制定可量化契约与验收标准，并在构建与验证闭环后核对验证清单与证据、真实抽查验证结果后提交人类验收
 charter: ./AGENTS.md
 triadTrack: auditor
 runtime:
@@ -31,7 +31,7 @@ runtime:
       permissionMode: accept_edits
 capabilities:
   fs: write
-  shell: readonly
+  shell: full
   network: false
   mcp:
     - team

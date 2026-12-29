@@ -415,7 +415,9 @@ export async function scanWorkspaceAndGenerateProjectSpec(
     placementRules.push(`- **Build / Automation Scripts**: Place utility and build scripts under \`${scriptsDir}/\`.`)
   }
   placementRules.push(
-    '- **Protected / Unmanaged Areas**: Never commit temporary scratch files, secrets (`.env`), or `.team-craft/worktrees/` artifacts; do not place loose ad-hoc documents in the repository root unless explicitly requested.',
+    isGitRepo
+      ? '- **Protected / Unmanaged Areas**: Never commit temporary scratch files, secrets (`.env`), or `.team-craft/worktrees/` artifacts; do not place loose ad-hoc documents in the repository root unless explicitly requested.'
+      : '- **Protected / Unmanaged Areas**: Never leave temporary scratch files, secrets (`.env`), or unmanaged artifacts behind; do not place loose ad-hoc documents in the workspace root unless explicitly requested.',
   )
 
   const lines: string[] = [
@@ -426,7 +428,7 @@ export async function scanWorkspaceAndGenerateProjectSpec(
     '## Overview',
     `- **Work Mode**: Code / Software Development (代码模式)`,
     `- **Workspace Path**: \`${workspacePath}\``,
-    `- **Workspace Type**: ${isGitRepo ? 'Git repository (isolated worktree branches per writable member)' : 'Non-Git directory (serialized write lock / concurrent reads)'}`,
+    `- **Workspace Type**: ${isGitRepo ? 'Git repository (isolated worktree branches per writable member)' : 'Shared directory (cooperative file locks / concurrent reads)'}`,
     `- **Detected Stack**: ${stack.length > 0 ? stack.join(', ') : 'General / Language-agnostic (update as needed)'}`,
     '',
     '## Directory Structure (Auto-Scanned)',
@@ -448,7 +450,7 @@ export async function scanWorkspaceAndGenerateProjectSpec(
     '- **Language & Terminology**: Keep code identifiers, comments, docs, and API schemas consistent with project conventions.',
     '- **Dependencies & Compatibility**: Do not introduce new third-party dependencies or breaking schema/API changes without explicit approval.',
     '- **Security & Compliance**: Never hardcode credentials, tokens, or private user data; follow security and sandbox boundaries.',
-    '- **Custom Project Rules**: Add any additional engineering rules here (branching, performance budgets, release checklists, etc.) — all members will follow them.',
+    `- **Custom Project Rules**: Add any additional engineering rules here (${isGitRepo ? 'branching, performance budgets, release checklists, etc.' : 'naming conventions, performance budgets, release checklists, etc.'}) — all members will follow them.`,
     '',
   ]
 

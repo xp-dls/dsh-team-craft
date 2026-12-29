@@ -103,6 +103,7 @@ afterEach(async () => {
 class FakeRuntimeAdapter implements RuntimeAdapter {
   readonly kind: 'codex' | 'dsh' | 'antigravity'
   readonly deliveries: DeliveryBatch[] = []
+  readonly materialized: MaterializeRequest[] = []
   private readonly queues = new Map<string, AsyncEventQueue<RuntimeEvent>>()
   private readonly onDeliver: (session: RuntimeSession, batch: DeliveryBatch, queue: AsyncEventQueue<RuntimeEvent>) => Promise<void>
 
@@ -119,6 +120,7 @@ class FakeRuntimeAdapter implements RuntimeAdapter {
   }
 
   async materialize(req: MaterializeRequest): Promise<MaterializedRuntime> {
+    this.materialized.push(req)
     return {
       runtime: this.kind,
       packHash: req.role.packHash,
@@ -5020,5 +5022,223 @@ New Models
         pptRole,
       ),
     ).toBe(false)
+  })
+
+  it('distinguishes Git vs Non-Git prompts for Triad Contract & Freeform and encodes Triad dispatch, evidence manifest, Auditor spot-checks, and dispute ruling rules', async () => {
+    const dataDir = await makeTempDir('tc-nogit-triad-data-')
+    const nonGitWsTriad = await makeTempDir('tc-nogit-triad-ws-')
+    const nonGitWsFreeform = await makeTempDir('tc-nogit-freeform-ws-')
+    const gitWsTriad = await makeTempDir('tc-git-triad-ws-')
+
+    await writeFile(join(nonGitWsTriad, 'README.md'), '# Non-Git Triad Project\n', 'utf8')
+    await writeFile(join(nonGitWsFreeform, 'README.md'), '# Non-Git Freeform Project\n', 'utf8')
+    await writeFile(join(gitWsTriad, 'README.md'), '# Git Triad Project\n', 'utf8')
+    execFileSync('git', ['init'], { cwd: gitWsTriad, windowsHide: true })
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: gitWsTriad, windowsHide: true })
+    execFileSync('git', ['config', 'user.name', 'Test'], { cwd: gitWsTriad, windowsHide: true })
+    execFileSync('git', ['add', '.'], { cwd: gitWsTriad, windowsHide: true })
+    execFileSync('git', ['commit', '-m', 'init'], { cwd: gitWsTriad, windowsHide: true })
+
+    const fakeCodex = new FakeRuntimeAdapter('codex', async (_session, _batch, queue) => {
+      queue.push({ type: 'message.final', text: 'Acknowledged.' })
+    })
+    const engine = new TeamCraftEngine({
+      dataDir,
+      bundledRolesDir: resolve(import.meta.dirname, '..', 'roles'),
+      bridgeScriptPath: resolve(import.meta.dirname, '..', 'packages', 'bridge', 'lib', 'cli.js'),
+      adapters: { dsh: fakeCodex, codex: fakeCodex, antigravity: fakeCodex },
+    })
+
+    await engine.start()
+    try {
+      // 1. Non-Git Triad Contract project: zero Git descriptions in WORKFLOW.md, PROJECT.md, stableInstructions, and dynamic prompt
+      const nonGitTriadTeam = await engine.initTeam({
+        workspaceId: 'ws-nogit-triad',
+        name: 'NonGit Triad',
+        workspacePath: nonGitWsTriad,
+        workflowTemplate: 'triad-contract',
+      })
+      const nonGitTriadSnap = await engine.getSnapshot(nonGitTriadTeam.id)
+      expect(nonGitTriadSnap.workspaceIsGitRepo).toBe(false)
+      expect(nonGitTriadSnap.settings.workspaceIsGitRepo).toBe(false)
+
+      const nonGitTriadWorkflow = await readFile(join(nonGitWsTriad, '.team-craft', 'WORKFLOW.md'), 'utf8')
+      const nonGitTriadProjectSpec = await readFile(join(nonGitWsTriad, '.team-craft', 'PROJECT.md'), 'utf8')
+      expect(nonGitTriadWorkflow).not.toMatch(/\bgit\b|worktree|sourceBranch|sourceCommitSha/i)
+      expect(nonGitTriadProjectSpec).not.toMatch(/\bgit\b|worktree/i)
+
+      // Verify all 4 Triad workflow optimizations are present in WORKFLOW.md
+      // Req 2: Main Chat @-mention OR tc_task_create + decompose large tasks across multiple Builders
+      expect(nonGitTriadWorkflow).toContain('Project Main Chat')
+      expect(nonGitTriadWorkflow).toContain('tc_task_create')
+      expect(nonGitTriadWorkflow).toContain('decompose the work into multiple clear, scoped subtasks')
+      // Req 3: Validator preserves ALL verification evidence + Verification Manifest / Checklist
+      expect(nonGitTriadWorkflow).toContain('Preserve ALL verification evidence')
+      expect(nonGitTriadWorkflow).toContain('Verification Manifest / Checklist')
+      // Req 4: Auditor cross-checks checklist & evidence AND performs real spot-check executions
+      expect(nonGitTriadWorkflow).toContain('Independently spot-check')
+      expect(nonGitTriadWorkflow).toContain('actually executing them')
+      // Req 5: Same-stage intra-role unresolved dispute escalation to task assigner for binding ruling
+      expect(nonGitTriadWorkflow).toContain('cannot reach consensus')
+      expect(nonGitTriadWorkflow).toContain('submit it to the task assigner')
+
+      // Verify RolePack capabilities & charters
+      const auditorRole = nonGitTriadSnap.roles.find(r => r.id === 'triad-auditor')!
+      const builderRole = nonGitTriadSnap.roles.find(r => r.id === 'triad-builder')!
+      const validatorRole = nonGitTriadSnap.roles.find(r => r.id === 'triad-validator')!
+      expect(auditorRole.config.capabilities.shell).toBe('full')
+      expect(auditorRole.charterContent).not.toMatch(/\bgit\b|worktree/i)
+      expect(builderRole.charterContent).not.toMatch(/\bgit\b|worktree/i)
+      expect(validatorRole.charterContent).not.toMatch(/\bgit\b|worktree/i)
+      expect(auditorRole.charterContent).toContain('actually execute')
+      expect(validatorRole.charterContent).toContain('Preserve ALL Verification Evidence')
+      expect(builderRole.charterContent).toContain('submit it to the task assigner (Auditor) for a binding ruling')
+
+      const ngAuditor = await engine.addMember({ teamId: nonGitTriadTeam.id, roleId: 'triad-auditor', runtime: 'codex', handle: 'ng-auditor' })
+      const ngBuilder1 = await engine.addMember({ teamId: nonGitTriadTeam.id, roleId: 'triad-builder', runtime: 'codex', handle: 'ng-builder-1' })
+      const ngBuilder2 = await engine.addMember({ teamId: nonGitTriadTeam.id, roleId: 'triad-builder', runtime: 'codex', handle: 'ng-builder-2' })
+      const ngValidator = await engine.addMember({ teamId: nonGitTriadTeam.id, roleId: 'triad-validator', runtime: 'codex', handle: 'ng-validator' })
+
+      // Trigger auditor run in Non-Git project -> verify stableInstructions & dynamic prompt have zero Git wording
+      const deliveryCountBefore = fakeCodex.deliveries.length
+      await engine.postHumanMessage({
+        teamId: nonGitTriadTeam.id,
+        body: '@ng-auditor Please draft the contract for our local workspace.',
+      })
+      for (let i = 0; i < 80; i++) {
+        if (fakeCodex.deliveries.length > deliveryCountBefore) break
+        await new Promise(r => setTimeout(r, 25))
+      }
+      expect(fakeCodex.deliveries.length).toBeGreaterThan(deliveryCountBefore)
+      const matForNonGitAuditor = fakeCodex.materialized.find(m => m.member.id === ngAuditor.id)!
+      expect(matForNonGitAuditor.stableInstructions).not.toMatch(/\bgit\b|worktree/i)
+      const dynPromptNonGit = fakeCodex.deliveries[fakeCodex.deliveries.length - 1]!.prompt
+      expect(dynPromptNonGit).toContain('Workspace:')
+      expect(dynPromptNonGit).not.toContain('Worktree:')
+      expect(dynPromptNonGit).not.toMatch(/\bgit\b|worktree/i)
+      expect(dynPromptNonGit).toContain('Independently spot-check')
+      expect(dynPromptNonGit).toContain('submit it to the task assigner')
+
+      // Run end-to-end Triad workflow in Non-Git project (contract -> multi-builder subtasks -> validate -> final_audit)
+      await writeFile(join(nonGitWsTriad, 'contract.md'), '# Contract\n- AC1: deliverable.txt exists\n', 'utf8')
+      const contractHandoff = await engine.executeToolCall(ngAuditor.id, 'tc_handoff', {
+        requestId: 'ng-contract-1',
+        toHandle: 'human',
+        nextStage: 'contract',
+        createReviewTask: true,
+        artifacts: ['contract.md'],
+        summary: 'Upfront contract ready for sign-off.',
+      })
+      expect(contractHandoff.ok).toBe(true)
+      if (!contractHandoff.ok) throw new Error('expected contractHandoff ok')
+      const contractTaskId = (contractHandoff.value as { reviewTaskId: string }).reviewTaskId
+      await engine.reviewTask({ teamId: nonGitTriadTeam.id, taskId: contractTaskId, approved: true, reviewerActor: 'human' })
+
+      // Auditor splits work across two Builders via tc_task_create AND Main Chat @mention
+      const subTask1 = await engine.executeToolCall(ngAuditor.id, 'tc_task_create', {
+        requestId: 'ng-build-sub-1',
+        title: 'Subtask A',
+        stage: 'build',
+        ownerHandle: 'ng-builder-1',
+        acceptance: 'AC1: part-a.txt created',
+        artifacts: ['part-a.txt'],
+      })
+      const subTask2 = await engine.executeToolCall(ngAuditor.id, 'tc_task_create', {
+        requestId: 'ng-build-sub-2',
+        title: 'Subtask B',
+        stage: 'build',
+        ownerHandle: 'ng-builder-2',
+        acceptance: 'AC2: part-b.txt created',
+        artifacts: ['part-b.txt'],
+      })
+      expect(subTask1.ok).toBe(true)
+      expect(subTask2.ok).toBe(true)
+      const mainChatDispatch = await engine.executeToolCall(ngAuditor.id, 'tc_post', {
+        requestId: 'ng-dispatch-chat',
+        body: '@ng-builder-1 @ng-builder-2 Contract approved; please implement your respective subtasks.',
+      })
+      expect(mainChatDispatch.ok).toBe(true)
+
+      await writeFile(join(nonGitWsTriad, 'part-a.txt'), 'done A\n', 'utf8')
+      const buildHandoff = await engine.executeToolCall(ngBuilder1.id, 'tc_handoff', {
+        requestId: 'ng-build-to-val',
+        toHandle: 'ng-validator',
+        nextStage: 'validate',
+        createReviewTask: true,
+        artifacts: ['part-a.txt'],
+        summary: 'Subtask A completed in workspace.',
+      })
+      expect(buildHandoff.ok).toBe(true)
+      if (!buildHandoff.ok) throw new Error('expected buildHandoff ok')
+      const valTaskId = (buildHandoff.value as { reviewTaskId: string }).reviewTaskId
+
+      await writeFile(join(nonGitWsTriad, 'validation-evidence.md'), '# Verification Manifest\n- AC1: PASS (part-a.txt verified)\n', 'utf8')
+      const valApprove = await engine.executeToolCall(ngValidator.id, 'tc_task_update', {
+        requestId: 'ng-val-approve',
+        taskId: valTaskId,
+        action: 'approve',
+        checklist: [{ item: 'AC1: part-a.txt created', status: 'pass', evidence: 'validation-evidence.md' }],
+      })
+      expect(valApprove.ok).toBe(true)
+      const valToAud = await engine.executeToolCall(ngValidator.id, 'tc_handoff', {
+        requestId: 'ng-val-to-aud',
+        toHandle: 'ng-auditor',
+        taskId: valTaskId,
+        nextStage: 'final_audit',
+        createReviewTask: true,
+        artifacts: ['part-a.txt', 'validation-evidence.md'],
+        summary: 'Validation passed with preserved evidence manifest.',
+      })
+      expect(valToAud.ok).toBe(true)
+      if (!valToAud.ok) throw new Error('expected valToAud ok')
+      const finalAuditTaskId = (valToAud.value as { reviewTaskId: string }).reviewTaskId
+
+      const audToHuman = await engine.executeToolCall(ngAuditor.id, 'tc_handoff', {
+        requestId: 'ng-aud-to-human',
+        toHandle: 'human',
+        taskId: finalAuditTaskId,
+        nextStage: 'final_audit',
+        createReviewTask: true,
+        auditSummary: 'Verified checklist against contract and spot-checked part-a.txt directly; all match.',
+        risks: [],
+        summary: 'Final audit complete in non-git workspace.',
+      })
+      expect(audToHuman.ok).toBe(true)
+
+      // 2. Non-Git Freeform project: zero Git descriptions + switching template via updateSettings stays Non-Git
+      const nonGitFreeformTeam = await engine.initTeam({
+        workspaceId: 'ws-nogit-freeform',
+        name: 'NonGit Freeform',
+        workspacePath: nonGitWsFreeform,
+        workflowTemplate: 'freeform',
+      })
+      const nonGitFreeformSnap = await engine.getSnapshot(nonGitFreeformTeam.id)
+      expect(nonGitFreeformSnap.workspaceIsGitRepo).toBe(false)
+      expect(nonGitFreeformSnap.workflowContent).not.toMatch(/\bgit\b|worktree/i)
+      const freeformTplInSnap = nonGitFreeformSnap.workflowTemplates?.find(t => t.id === 'freeform')
+      const triadTplInSnap = nonGitFreeformSnap.workflowTemplates?.find(t => t.id === 'triad-contract')
+      expect(freeformTplInSnap?.content).not.toMatch(/\bgit\b|worktree/i)
+      expect(triadTplInSnap?.content).not.toMatch(/\bgit\b|worktree/i)
+
+      await engine.updateSettings(nonGitFreeformTeam.id, { workflowTemplate: 'triad-contract' })
+      const switchedSnap = await engine.getSnapshot(nonGitFreeformTeam.id)
+      expect(switchedSnap.workflowContent).toContain('Triad Contract Collaboration Playbook')
+      expect(switchedSnap.workflowContent).not.toMatch(/\bgit\b|worktree/i)
+
+      // 3. Git Triad Contract project retains Git worktree / git commit / git diff descriptions
+      const gitTriadTeam = await engine.initTeam({
+        workspaceId: 'ws-git-triad',
+        name: 'Git Triad',
+        workspacePath: gitWsTriad,
+        workflowTemplate: 'triad-contract',
+      })
+      const gitTriadSnap = await engine.getSnapshot(gitTriadTeam.id)
+      expect(gitTriadSnap.workspaceIsGitRepo).toBe(true)
+      expect(gitTriadSnap.settings.workspaceIsGitRepo).toBe(true)
+      expect(gitTriadSnap.workflowContent).toContain('git commit')
+      expect(gitTriadSnap.workflowContent).toContain('git diff --stat')
+    } finally {
+      await engine.stop()
+    }
   })
 })

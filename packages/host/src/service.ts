@@ -756,17 +756,20 @@ export class TeamCraftEngine {
     })
 
     await this.ensureProjectExclude(initResult.team.workspacePath)
+    const workspaceIsGitRepo = await this.worktrees.isGitRepoRoot(initResult.team.workspacePath)
 
     if (initResult.created) {
       await this.seedGlobalMembersIntoTeam(initResult.team.id)
       const resolvedWorkMode: WorkMode = params.workMode === 'office' ? 'office' : 'code'
       const chosenTemplate = params.workflowTemplate?.trim() || 'freeform'
       const resolvedTpl =
-        chosenTemplate !== 'custom' ? await getWorkflowTemplate(this.workflowTemplatesDir, chosenTemplate) : undefined
+        chosenTemplate !== 'custom'
+          ? await getWorkflowTemplate(this.workflowTemplatesDir, chosenTemplate, { isGitRepo: workspaceIsGitRepo })
+          : undefined
       const resolvedContent =
         typeof params.workflowContent === 'string' && params.workflowContent.trim().length > 0
           ? params.workflowContent
-          : resolvedTpl?.content ?? getBuiltinWorkflowTemplate(chosenTemplate)
+          : resolvedTpl?.content ?? getBuiltinWorkflowTemplate(chosenTemplate, { isGitRepo: workspaceIsGitRepo })
       const resolvedHumanGateMode =
         params.humanGateMode ?? resolvedTpl?.defaultHumanGateMode ?? DEFAULT_TEAM_SETTINGS.humanGateMode
       const resolvedHumanGateDesc =
@@ -788,6 +791,7 @@ export class TeamCraftEngine {
           : DEFAULT_TEAM_SETTINGS.maxDebateRounds
 
       await this.updateSettings(initResult.team.id, {
+        workspaceIsGitRepo,
         workMode: resolvedWorkMode,
         workflowTemplate: chosenTemplate,
         humanGateMode: resolvedHumanGateMode,
@@ -1927,6 +1931,7 @@ export class TeamCraftEngine {
           : params.reviewerActor
 
     const mainThreadId = this.store.getMainThread(team.id)?.id ?? beforeTask.threadId
+    const workspaceIsGitRepo = await this.resolveWorkspaceIsGitRepo(team)
     const stamp = Date.now()
     const opKey = params.requestId ?? `task-review:${params.taskId}:${stamp}`
 
@@ -1963,7 +1968,9 @@ export class TeamCraftEngine {
             : shouldWakeOwner
               ? 'Review approved. Only continue if there is an uncompleted downstream stage or explicit follow-up; if all work is complete, do NOT initiate another `tc_handoff` or `@human` confirmation.'
               : 'Task approved and closed.'
-          : 'Please address the review feedback on your branch, `git commit` the fixes, and re-submit for review.'
+          : workspaceIsGitRepo
+            ? 'Please address the review feedback on your branch, `git commit` the fixes, and re-submit for review.'
+            : 'Please address the review feedback in the workspace, save the fixes cleanly, and re-submit for review.'
         const body = [
           `${ownerMention ? `${ownerMention} ` : ''}Task "${beforeTask.title}" (\`${beforeTask.id}\`) was **${params.approved ? 'APPROVED' : 'REQUESTED CHANGES'}** by ${reviewerLabel}.${mergeLine}`,
           ...(params.note ? ['', `Review note: ${params.note}`] : []),
@@ -2278,8 +2285,12 @@ export class TeamCraftEngine {
         await writeTeamWorkflowContent(team.workspacePath, patch.workflowContent)
       }
     } else if (patch.workflowTemplate && patch.workflowTemplate !== 'custom') {
-      const tpl = await getWorkflowTemplate(this.workflowTemplatesDir, patch.workflowTemplate)
-      const templateBody = tpl?.content ?? getBuiltinWorkflowTemplate(patch.workflowTemplate)
+      const workspaceIsGitRepo = await this.worktrees.isGitRepoRoot(team.workspacePath)
+      const tpl = await getWorkflowTemplate(this.workflowTemplatesDir, patch.workflowTemplate, {
+        isGitRepo: workspaceIsGitRepo,
+      })
+      const templateBody =
+        tpl?.content ?? getBuiltinWorkflowTemplate(patch.workflowTemplate, { isGitRepo: workspaceIsGitRepo })
       await writeTeamWorkflowContent(team.workspacePath, templateBody)
       effectivePatch = { ...patch, workflowContent: templateBody }
     }
@@ -2543,10 +2554,14 @@ export class TeamCraftEngine {
     })
     await this.expireStaleApprovals(teamId)
     const settings = this.store.getSettings(teamId)
-    const projectSpecContent = await readProjectSpecContent(team.workspacePath)
-    const workflowContent = await readTeamWorkflowContent(team.workspacePath, settings, this.workflowTemplatesDir)
-    const workflowTemplates = await listWorkflowTemplates(this.workflowTemplatesDir)
     const workspaceIsGitRepo = await this.worktrees.isGitRepoRoot(team.workspacePath)
+    const projectSpecContent = await readProjectSpecContent(team.workspacePath)
+    const workflowContent = await readTeamWorkflowContent(team.workspacePath, settings, this.workflowTemplatesDir, {
+      isGitRepo: workspaceIsGitRepo,
+    })
+    const workflowTemplates = await listWorkflowTemplates(this.workflowTemplatesDir, {
+      isGitRepo: workspaceIsGitRepo,
+    })
 
     return {
       version: this.store.getChangeVersion(),
@@ -2717,8 +2732,8 @@ export class TeamCraftEngine {
       if (params.debateRound > maxDebateRounds) {
         throw new TeamCraftError(
           'triad/debate-limit-exceeded',
-          `Intra-role debate round ${params.debateRound} exceeds maxDebateRounds (${maxDebateRounds}). Converge into a single unified deliverable now.`,
-          'Synthesize the final consensus artifact and submit it without further debate rounds.',
+          `Intra-role debate round ${params.debateRound} exceeds maxDebateRounds (${maxDebateRounds}). Converge into a single unified deliverable or escalate the unresolved dispute to the task assigner.`,
+          'Synthesize the final consensus artifact without further debate rounds, or summarize both viewpoints with evidence and escalate to the task assigner (Auditor for Builder/Validator disputes, or @human for Auditor disputes) for a binding ruling.',
         )
       }
     }
@@ -3141,9 +3156,15 @@ export class TeamCraftEngine {
         case 'tc_context': {
           const limit = Number(args.includeMessagesLimit ?? 20)
           const settings = this.store.getSettings(team.id)
+          const workspaceIsGitRepo = await this.resolveWorkspaceIsGitRepo(team, settings)
           const projectSpecContent = await readProjectSpecContent(team.workspacePath)
-          const workflowContent = await readTeamWorkflowContent(team.workspacePath, settings, this.workflowTemplatesDir)
-          const roster = await this.buildTeammateRoster(team)
+          const workflowContent = await readTeamWorkflowContent(
+            team.workspacePath,
+            settings,
+            this.workflowTemplatesDir,
+            { isGitRepo: workspaceIsGitRepo },
+          )
+          const roster = await this.buildTeammateRoster(team, { workspaceIsGitRepo })
           const selfEntry = roster.find(t => t.id === member.id)
           const teammates = roster.filter(t => t.id !== member.id)
           return okResult({
@@ -3839,6 +3860,7 @@ export class TeamCraftEngine {
               },
             )
             const mainThreadId = this.store.getMainThread(team.id)?.id ?? beforeTask.threadId
+            const workspaceIsGitRepo = await this.resolveWorkspaceIsGitRepo(team, settings)
 
             const receipt = await this.enqueueWrite(() => {
               const r = this.store.commitOp({
@@ -3883,7 +3905,9 @@ export class TeamCraftEngine {
                 const nextActionHint =
                   action === 'approve'
                     ? 'Review approved. Only continue if there is an uncompleted downstream stage in WORKFLOW.md; if all work is complete, do NOT send another `tc_handoff` or `@human` confirmation.'
-                    : 'Please address the review feedback on your branch, `git commit` the fixes, and re-submit for review.'
+                    : workspaceIsGitRepo
+                      ? 'Please address the review feedback on your branch, `git commit` the fixes, and re-submit for review.'
+                      : 'Please address the review feedback in the workspace, save the fixes cleanly, and re-submit for review.'
                 const body = [
                   `${ownerMention ? `${ownerMention} ` : ''}Task "${beforeTask.title}" (\`${beforeTask.id}\`) was **${action === 'approve' ? 'APPROVED' : 'REQUESTED CHANGES'}** by @${member.handle}.`,
                   ...(args.note ? ['', `Review note: ${String(args.note)}`] : []),
@@ -4134,7 +4158,9 @@ export class TeamCraftEngine {
                   description: summary,
                   acceptance:
                     task?.acceptance ||
-                    'Inspect committed deliverables on the source branch/commit, verify quality/tests, and approve or request changes.',
+                    (gitState.isGitRepo
+                      ? 'Inspect committed deliverables on the source branch/commit, verify quality/tests, and approve or request changes.'
+                      : 'Inspect handed-off deliverables in the workspace, verify quality and acceptance criteria, and approve or request changes.'),
                   kind: 'review_merge',
                   stage: nextStage || 'review_merge',
                   status: 'review',
@@ -4254,7 +4280,9 @@ export class TeamCraftEngine {
               metaLines.push(`Git Commit: \`${refText}\`${syncHint}`)
             }
             if (createdReviewTaskId) {
-              metaLines.push(`Review & Merge Task: \`${createdReviewTaskId}\` (status: \`review\`, reviewer: @${targetLabel})`)
+              metaLines.push(
+                `${gitState.isGitRepo ? 'Review & Merge Task' : 'Review Task'}: \`${createdReviewTaskId}\` (status: \`review\`, reviewer: @${targetLabel})`,
+              )
             }
 
             const body = [
@@ -4584,13 +4612,15 @@ export class TeamCraftEngine {
           }
 
           const remainingCount = this.planPendingBucketsForMember(team.id, member.id).allBuckets.length
+          const workspaceIsGitRepo = await this.resolveWorkspaceIsGitRepo(team)
           const resultPayload = {
             claimed: claimedItems,
             claimedCount: claimedItems.length,
             unmatchedQueueIds,
             remainingQueuedCount: remainingCount,
-            deliveryGuidance:
-              'Close out each absorbed task/origin separately via dedicated tc_handoff / tc_reply / tc_task_update mentioning the corresponding downstream @handle; keep Git commits cleanly scoped per reviewable unit.',
+            deliveryGuidance: workspaceIsGitRepo
+              ? 'Close out each absorbed task/origin separately via dedicated tc_handoff / tc_reply / tc_task_update mentioning the corresponding downstream @handle; keep Git commits cleanly scoped per reviewable unit.'
+              : 'Close out each absorbed task/origin separately via dedicated tc_handoff / tc_reply / tc_task_update mentioning the corresponding downstream @handle; keep deliverables cleanly scoped per reviewable unit.',
           }
           this.queueClaimIdempotency.set(dedupKey, resultPayload)
           return okResult({ ...resultPayload, committed: claimedDeliveries.length > 0 })
@@ -5367,8 +5397,9 @@ export class TeamCraftEngine {
 
     const worktreePath = activeMember.worktree?.path ?? team.workspacePath
     const isIsolatedWorktree = this.isMemberInIsolatedWorktree(team, activeMember)
+    const workspaceIsGitRepo = await this.resolveWorkspaceIsGitRepo(team)
     const allowedTbTools = isIsolatedWorktree ? [...TC_TOOL_NAMES] : [...TC_ALL_TOOL_NAMES]
-    const stableInstructions = buildStableInstructions(role, activeMember, team)
+    const stableInstructions = buildStableInstructions(role, activeMember, team, { isGitRepo: workspaceIsGitRepo })
     const resolvedMcp = resolveMcpSecrets(role.mcp, this.resolveSecret)
     const roleWithSecrets: LoadedRolePack = { ...role, mcp: resolvedMcp }
 
@@ -5630,10 +5661,19 @@ export class TeamCraftEngine {
     }
   }
 
+  private async resolveWorkspaceIsGitRepo(team: Team, settings?: TeamSettings): Promise<boolean> {
+    const effective = settings ?? this.store.getSettings(team.id)
+    if (effective.workspaceIsGitRepo !== undefined) {
+      return effective.workspaceIsGitRepo
+    }
+    return this.worktrees.isGitRepoRoot(team.workspacePath)
+  }
+
   private async buildTeammateRoster(
     team: Team,
-    options: { excludeMemberId?: string } = {},
+    options: { excludeMemberId?: string; workspaceIsGitRepo?: boolean } = {},
   ): Promise<TeammateRosterEntry[]> {
+    const workspaceIsGitRepo = options.workspaceIsGitRepo ?? (await this.resolveWorkspaceIsGitRepo(team))
     const members = this.store.listMembers(team.id).filter(m => m.state !== 'archived')
     const byScopeAndId = new Map<string, LoadedRolePack>()
     const byId = new Map<string, LoadedRolePack>()
@@ -5701,7 +5741,10 @@ export class TeamCraftEngine {
                 shell: role.config.capabilities.shell,
                 network: role.config.capabilities.network,
                 mcp: externalMcps,
-                workspaceMode: role.config.workspace.mode,
+                workspaceMode:
+                  !workspaceIsGitRepo && (m.worktree?.mode ?? role.config.workspace.mode) === 'worktree'
+                    ? 'shared'
+                    : (m.worktree?.mode ?? role.config.workspace.mode),
               },
             }
           : {}),
@@ -6031,11 +6074,14 @@ export class TeamCraftEngine {
     const unreadMessages = allMsgs.filter(m => wantedIds.has(m.id))
     const activeTasks = this.store.listTasks(team.id).filter(t => t.status !== 'done')
     const settings = this.store.getSettings(team.id)
+    const workspaceIsGitRepo = await this.resolveWorkspaceIsGitRepo(team, settings)
     const projectSpecContent = await readProjectSpecContent(team.workspacePath)
     const projectSpecSection = formatProjectSpecPromptSection(projectSpecContent)
-    const workflowContent = await readTeamWorkflowContent(team.workspacePath, settings, this.workflowTemplatesDir)
+    const workflowContent = await readTeamWorkflowContent(team.workspacePath, settings, this.workflowTemplatesDir, {
+      isGitRepo: workspaceIsGitRepo,
+    })
     const workflowSection = formatWorkflowPromptSection(settings, workflowContent)
-    const teammates = await this.buildTeammateRoster(team, { excludeMemberId: member.id })
+    const teammates = await this.buildTeammateRoster(team, { excludeMemberId: member.id, workspaceIsGitRepo })
     const authorNames = this.buildAuthorNameMap(team.id)
     let sharedFileLockHint: string | undefined
     if (!this.isMemberInIsolatedWorktree(team, member) && (settings.sharedDirLockMode ?? 'parallel') === 'parallel') {
@@ -6053,6 +6099,7 @@ export class TeamCraftEngine {
       member,
       role,
       privateSpacePath: this.memberPrivateDir(team.id, member.id),
+      isGitRepo: workspaceIsGitRepo,
       ...(projectSpecSection ? { projectSpecSection } : {}),
       workflowSection,
       ...(handoverSection ? { handoverSection } : {}),
