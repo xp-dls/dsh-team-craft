@@ -28,15 +28,19 @@ import {
 import { buildMemberColorIndexMap } from '../member-colors.js'
 import { EditMemberModal } from '../EditMemberModal.js'
 import { ModelOverrideDropdown, ReasoningEffortSelect } from '../ModelOverrideDropdown.js'
+import { Directory, Drawer, Icon, useDirectoryFilter } from '../Management.js'
+import ui from '../management.module.css'
 import styles from '../styles.module.css'
 
 export interface MembersPageProps {
+  readonly tabs: React.ReactNode
   readonly snapshot: TeamSnapshot
   readonly api: TeamCraftClientApi
   readonly onRefresh: () => Promise<void>
+  readonly onDrawerOpenChange?: (open: boolean) => void
 }
 
-export function MembersPage({ snapshot, api, onRefresh }: MembersPageProps): React.ReactElement {
+export function MembersPage({ tabs, snapshot, api, onRefresh, onDrawerOpenChange }: MembersPageProps): React.ReactElement {
   const { t } = useI18n()
   const [selectedId, setSelectedId] = useState<string>(snapshot.members[0]?.id ?? '')
   const [addOpen, setAddOpen] = useState(false)
@@ -44,7 +48,7 @@ export function MembersPage({ snapshot, api, onRefresh }: MembersPageProps): Rea
   const [displayName, setDisplayName] = useState('')
   const [avatar, setAvatar] = useState<MemberAvatarId>('cyber-cat')
   const [memberScope, setMemberScope] = useState<MemberScope>('project')
-  const [roleKey, setRoleKey] = useState<string>('')
+  const [roleKey, setRoleKey] = useState('')
   const [runtime, setRuntime] = useState<RuntimeKind>(snapshot.settings.defaultRuntime)
   const [modelOverride, setModelOverride] = useState('')
   const [reasoningEffort, setReasoningEffort] = useState('')
@@ -54,16 +58,41 @@ export function MembersPage({ snapshot, api, onRefresh }: MembersPageProps): Rea
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
 
-  const [renamingMember, setRenamingMember] = useState<Member | null>(null)
-  const [renameValue, setRenameValue] = useState('')
-  const [renameBusy, setRenameBusy] = useState(false)
-  const [renameError, setRenameError] = useState<string | null>(null)
-
-  const [editingMember, setEditingMember] = useState<Member | null>(null)
+  const [confirmClear, setConfirmClear] = useState('')
+  const queue = React.useRef<HTMLDivElement>(null)
+  const [editingMemberId, setEditingMemberId] = useState<string | null>(null)
 
   const [deletingMember, setDeletingMember] = useState<Member | null>(null)
   const [deleteBusy, setDeleteBusy] = useState(false)
   const [deleteError, setDeleteError] = useState<string | null>(null)
+
+  const editingMember = useMemo(
+    () => (editingMemberId ? (snapshot.members.find(m => m.id === editingMemberId) ?? null) : null),
+    [editingMemberId, snapshot.members],
+  )
+
+  useEffect(() => {
+    if (!editingMemberId) return
+    if (!editingMember || editingMember.state !== 'paused') {
+      setEditingMemberId(null)
+    }
+  }, [editingMemberId, editingMember])
+
+  useEffect(() => {
+    onDrawerOpenChange?.(addOpen || editingMember !== null)
+    return () => onDrawerOpenChange?.(false)
+  }, [addOpen, editingMember, onDrawerOpenChange])
+
+  useEffect(() => {
+    if (!deletingMember) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !deleteBusy) {
+        setDeletingMember(null)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [deletingMember, deleteBusy])
 
   const selectableRoles = useMemo(() => {
     const active = snapshot.roles.filter(r => !r.archived)
@@ -77,6 +106,9 @@ export function MembersPage({ snapshot, api, onRefresh }: MembersPageProps): Rea
       setRoleKey(first ? `${first.scope}:${first.id}` : '')
       if (first) {
         setRuntime(first.config.runtime.default)
+        setModelOverride('')
+        setReasoningEffort('')
+        setSelectedModelInfo(undefined)
       }
     }
   }, [selectableRoles, roleKey])
@@ -90,19 +122,11 @@ export function MembersPage({ snapshot, api, onRefresh }: MembersPageProps): Rea
   useEffect(() => {
     if (selectedRole && !selectedRole.config.runtime.allowed.includes(runtime)) {
       setRuntime(selectedRole.config.runtime.default)
+      setModelOverride('')
+      setReasoningEffort('')
+      setSelectedModelInfo(undefined)
     }
   }, [selectedRole, runtime])
-
-  useEffect(() => {
-    if (!addOpen) return
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !addBusy) {
-        setAddOpen(false)
-      }
-    }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [addOpen, addBusy])
 
   const handleSelectedModelInfoChange = useCallback((model: RuntimeModelInfo | undefined) => {
     setSelectedModelInfo(model)
@@ -135,10 +159,25 @@ export function MembersPage({ snapshot, api, onRefresh }: MembersPageProps): Rea
     setAddError(null)
   }
 
-  const selected = snapshot.members.find(m => m.id === selectedId) ?? snapshot.members[0]
+  const roles = useMemo(
+    () => new Map(snapshot.roles.map(r => [r.scope + ':' + r.id, r])),
+    [snapshot.roles],
+  )
+  const lookupRole = useCallback((m: Member) => roles.get(m.roleScope + ':' + m.roleId), [roles])
+  const memberGroup = useCallback(
+    (m: Member) => (m.state === 'paused' || m.state === 'archived' ? m.state : 'active') as 'active' | 'paused' | 'archived',
+    [],
+  )
+  const memberSearch = useCallback(
+    (m: Member) =>
+      ['@' + m.handle, m.displayName, m.roleId, lookupRole(m)?.config.name, formatRuntime(t, m.runtime)].join(' '),
+    [lookupRole, t],
+  )
+  const dirState = useDirectoryFilter(snapshot.members, memberGroup, memberSearch)
+  const selected = dirState.visibleItems.find(m => m.id === selectedId) ?? dirState.visibleItems[0]
   const memberRuns = selected ? snapshot.runs.filter(r => r.memberId === selected.id) : []
 
-  const runAction = async (fn: () => Promise<void>) => {
+  const runAction = async (fn: () => Promise<unknown> | undefined) => {
     setBusy(true)
     setError(null)
     try {
@@ -154,7 +193,16 @@ export function MembersPage({ snapshot, api, onRefresh }: MembersPageProps): Rea
   const handleAdd = async (e: React.FormEvent) => {
     e.preventDefault()
     const trimmedHandle = handle.trim().replace(/^@/, '')
-    if (!trimmedHandle || !roleKey || addBusy) return
+    if (!trimmedHandle || !selectedRole || addBusy) return
+    const lower = trimmedHandle.toLowerCase()
+    if (['user', 'human', '用户'].includes(lower)) {
+      setAddError(t('memberReservedHandleError', { handle: trimmedHandle }))
+      return
+    }
+    if (snapshot.members.some(m => m.handle.toLowerCase() === lower)) {
+      setAddError(t('memberDuplicateHandleError', { handle: trimmedHandle }))
+      return
+    }
     const [scope, roleId] = roleKey.split(':') as [RoleScope, string]
     setAddBusy(true)
     setAddError(null)
@@ -178,33 +226,12 @@ export function MembersPage({ snapshot, api, onRefresh }: MembersPageProps): Rea
       setReasoningEffort('')
       setSelectedModelInfo(undefined)
       setSelectedId(created.id)
-      await onRefresh()
+      dirState.reset()
+      await onRefresh().catch(err => setError(String(err)))
     } catch (err) {
       setAddError(err instanceof Error ? err.message : String(err))
     } finally {
       setAddBusy(false)
-    }
-  }
-
-  const submitRename = async (e: React.FormEvent) => {
-    e.preventDefault()
-    if (!renamingMember) return
-    const trimmed = renameValue.trim()
-    if (!trimmed) return
-    setRenameBusy(true)
-    setRenameError(null)
-    try {
-      await api.renameMember({
-        teamId: snapshot.team.id,
-        memberId: renamingMember.id,
-        displayName: trimmed,
-      })
-      await onRefresh()
-      setRenamingMember(null)
-    } catch (err) {
-      setRenameError(err instanceof Error ? err.message : String(err))
-    } finally {
-      setRenameBusy(false)
     }
   }
 
@@ -228,69 +255,6 @@ export function MembersPage({ snapshot, api, onRefresh }: MembersPageProps): Rea
       setDeleteBusy(false)
     }
   }
-
-  const renameModal = renamingMember ? (
-    <div
-      className={styles.modalBackdrop}
-      role="presentation"
-      onMouseDown={e => {
-        if (e.target === e.currentTarget && !renameBusy) setRenamingMember(null)
-      }}
-    >
-      <div
-        className={styles.modalDialog}
-        role="dialog"
-        aria-modal="true"
-        aria-label={t('membersRenameModalTitle')}
-      >
-        <div className={styles.modalHeader}>
-          <h3 style={{ margin: 0, fontSize: 16 }}>
-            {t('membersRenameModalTitle')} (@{renamingMember.handle})
-          </h3>
-          <button
-            type="button"
-            className={styles.tcIconBtn}
-            aria-label={t('cancel')}
-            disabled={renameBusy}
-            onClick={() => setRenamingMember(null)}
-          >
-            ✕
-          </button>
-        </div>
-        <form onSubmit={e => void submitRename(e)}>
-          <div className={styles.modalField}>
-            <label className={styles.tcTaskFieldLabel} htmlFor="tc-rename-member-display">
-              {t('membersDisplayNameAria')}
-            </label>
-            <input
-              id="tc-rename-member-display"
-              aria-label={t('membersDisplayNameAria')}
-              className={styles.tcTaskInput}
-              placeholder={t('memberDisplayNamePlaceholder')}
-              value={renameValue}
-              onChange={e => setRenameValue(e.target.value)}
-              autoFocus
-            />
-          </div>
-          {renameError && (
-            <p style={{ color: 'var(--dsw-alias-state-error-primary, #cf222e)', margin: '0 0 8px' }}>{renameError}</p>
-          )}
-          <div className={styles.modalFooter}>
-            <button type="button" className={styles.btn} disabled={renameBusy} onClick={() => setRenamingMember(null)}>
-              {t('cancel')}
-            </button>
-            <button
-              type="submit"
-              className={`${styles.btn} ${styles.btnPrimary}`}
-              disabled={renameBusy || !renameValue.trim()}
-            >
-              {t('membersRenameSaveBtn')}
-            </button>
-          </div>
-        </form>
-      </div>
-    </div>
-  ) : null
 
   const deleteModal = deletingMember ? (
     <div
@@ -341,485 +305,148 @@ export function MembersPage({ snapshot, api, onRefresh }: MembersPageProps): Rea
     </div>
   ) : null
 
-  const addMemberModal = addOpen ? (
-    <div
-      className={styles.modalBackdrop}
-      role="presentation"
-      onMouseDown={e => {
-        if (e.target === e.currentTarget) closeAddModal()
-      }}
-    >
-      <div
-        className={`${styles.modalDialog} ${styles.tcMemberModalDialog}`}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="tc-add-member-modal-title"
-      >
-        <div className={styles.modalHeader}>
-          <h3 id="tc-add-member-modal-title" style={{ margin: 0, fontSize: 16 }}>
-            {t('membersAddHeading')}
-          </h3>
-          <button
-            type="button"
-            className={styles.tcIconBtn}
-            aria-label={t('cancel')}
-            disabled={addBusy}
-            onClick={closeAddModal}
-          >
-            ✕
-          </button>
-        </div>
 
-        <form onSubmit={e => void handleAdd(e)}>
-          <div className={styles.tcTaskModalGrid2}>
-            <div className={styles.modalField}>
-              <label className={styles.tcTaskFieldLabel} htmlFor="tc-members-modal-handle">
-                {t('membersHandleAria')} *
-              </label>
-              <input
-                id="tc-members-modal-handle"
-                aria-label={t('membersHandleAria')}
-                className={styles.tcTaskInput}
-                placeholder={t('membersHandlePlaceholder')}
-                value={handle}
-                onChange={e => {
-                  setHandle(e.target.value)
-                  setAddError(null)
-                }}
-                autoFocus
-              />
-            </div>
-
-            <div className={styles.modalField}>
-              <label className={styles.tcTaskFieldLabel} htmlFor="tc-members-modal-display">
-                {t('membersDisplayNameAria')}
-              </label>
-              <input
-                id="tc-members-modal-display"
-                aria-label={t('membersDisplayNameAria')}
-                className={styles.tcTaskInput}
-                placeholder={t('memberDisplayNamePlaceholder')}
-                value={displayName}
-                onChange={e => setDisplayName(e.target.value)}
-              />
-            </div>
-          </div>
-
-          <div className={styles.modalField}>
-            <label className={styles.tcTaskFieldLabel} htmlFor="tc-members-modal-role">
-              {t('membersRolePackAria')}
-            </label>
-            <RolePackDropdown
-              id="tc-members-modal-role"
-              ariaLabel={t('membersRolePackAria')}
-              roles={selectableRoles}
-              value={roleKey}
-              onChange={(nextKey, found) => {
-                setRoleKey(nextKey)
-                if (found.config.runtime.default !== runtime) {
-                  setRuntime(found.config.runtime.default)
-                  setModelOverride('')
-                  setReasoningEffort('')
-                  setSelectedModelInfo(undefined)
-                }
-              }}
-            />
-          </div>
-
-          <div className={styles.tcTaskModalGrid2}>
-            <div className={styles.modalField}>
-              <label className={styles.tcTaskFieldLabel} htmlFor="tc-members-modal-scope">
-                {t('memberScopeLabel')}
-              </label>
-              <select
-                id="tc-members-modal-scope"
-                aria-label={t('memberScopeLabel')}
-                className={styles.tcTaskSelect}
-                value={memberScope}
-                onChange={e => setMemberScope(e.target.value as MemberScope)}
-              >
-                <option value="project">{t('memberScopeProject')}</option>
-                <option value="global">{t('memberScopeGlobal')}</option>
-              </select>
-            </div>
-
-            <div className={styles.modalField}>
-              <label className={styles.tcTaskFieldLabel} htmlFor="tc-members-modal-runtime">
-                {t('membersRuntimeAria')}
-              </label>
-              <select
-                id="tc-members-modal-runtime"
-                aria-label={t('membersRuntimeAria')}
-                className={styles.tcTaskSelect}
-                value={runtime}
-                onChange={e => {
-                  setRuntime(e.target.value as RuntimeKind)
-                  setModelOverride('')
-                  setReasoningEffort('')
-                  setSelectedModelInfo(undefined)
-                }}
-              >
-                {allowedRuntimes.map(rt => (
-                  <option key={rt} value={rt}>
-                    {formatRuntime(t, rt)}
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
-
-          <div className={styles.modalField}>
-            <span className={styles.tcTaskFieldLabel}>{t('memberAvatarLabel')}</span>
-            <MemberAvatarPicker value={avatar} runtime={runtime} onChange={setAvatar} />
-          </div>
-
-          <div className={styles.tcTaskModalGrid2}>
-            <div className={styles.modalField}>
-              <label className={styles.tcTaskFieldLabel} htmlFor="tc-members-modal-model">
-                {t('membersModelOverrideAria')}
-              </label>
-              <ModelOverrideDropdown
-                id="tc-members-modal-model"
-                ariaLabel={t('membersModelOverrideAria')}
-                runtime={runtime}
-                roleDefaultModel={selectedRole?.config.runtime.model?.[runtime]}
-                value={modelOverride}
-                api={api}
-                onChange={setModelOverride}
-                onSelectedModelInfoChange={handleSelectedModelInfoChange}
-              />
-            </div>
-
-            <div className={styles.modalField}>
-              <label className={styles.tcTaskFieldLabel} htmlFor="tc-members-modal-reasoning-effort">
-                {t('memberReasoningEffortLabel')}
-              </label>
-              <ReasoningEffortSelect
-                id="tc-members-modal-reasoning-effort"
-                ariaLabel={t('memberReasoningEffortLabel')}
-                className={styles.tcTaskSelect}
-                selectedModel={selectedModelInfo}
-                value={reasoningEffort}
-                onChange={setReasoningEffort}
-              />
-            </div>
-          </div>
-
-          {addError && (
-            <p style={{ color: 'var(--dsw-alias-state-error-primary, #cf222e)', margin: '0 0 8px' }}>{addError}</p>
-          )}
-
-          <div className={styles.modalFooter}>
-            <button type="button" className={styles.btn} disabled={addBusy} onClick={closeAddModal}>
-              {t('cancel')}
-            </button>
-            <button
-              type="submit"
-              className={`${styles.btn} ${styles.btnPrimary}`}
-              disabled={addBusy || !handle.trim() || !roleKey}
-            >
-              {addBusy ? t('membersCreating') : t('membersAddBtn')}
-            </button>
-          </div>
-        </form>
-      </div>
-    </div>
-  ) : null
+  const colors = buildMemberColorIndexMap(snapshot.members)
+  const teamId = snapshot.team.id
+  const avatarFor = (m: Member, size: number) => {
+    const toneIdx = colors.get(m.handle.toLowerCase())
+    return <MemberAvatar kind="member" avatarId={resolveMemberAvatarId(m, toneIdx)}
+      runtime={m.runtime} size={size} toneIdx={toneIdx} />
+  }
+  const state = (m: Member) => (
+    <span className={ui.state} data-state={m.state} title={m.lastError}>{formatMemberState(t, m.state)}</span>
+  )
+  const scope = (m: Member) => t(m.memberScope === 'global' ? 'memberScopeGlobal' : 'memberScopeProject')
+  const role = selected && lookupRole(selected)
+  const limit = role?.config.budget.maxTokensPerDay
+  const pending = selected?.pendingQueueCount ?? 0
+  const memberRef = { teamId, memberId: selected?.id ?? '' }
+  const setState = (state: 'idle' | 'paused' | 'archived') =>
+    runAction(() => api.setMemberState({ ...memberRef, state }))
 
   return (
-    <div className={styles.grid7030}>
-      <div className={styles.splitPane}>
-        <div className={styles.card}>
-          <div className={styles.row} style={{ justifyContent: 'space-between' }}>
-            <h4 style={{ margin: 0 }}>
-              {t('membersListHeading')} ({snapshot.members.length})
-            </h4>
-            <button type="button" className={`${styles.btn} ${styles.btnPrimary}`} onClick={openAddModal}>
-              + {t('membersAddBtn')}
+    <>
+      <div className={ui.toolbar}>
+        {tabs}
+        <button type="button" className={ui.primary} disabled={addOpen || !!editingMember} onClick={openAddModal}>+ {t('membersAddBtn')}</button>
+      </div>
+      <div className={ui.split} role="group" aria-label={t('tabMembers')}>
+        <Directory members items={snapshot.members} state={dirState}
+          group={memberGroup}
+          search={memberSearch}
+          renderRow={m => (
+            <button type="button" key={m.id} className={ui.pick} aria-pressed={selected?.id === m.id}
+              aria-label={['@' + m.handle, m.displayName, formatMemberState(t, m.state)].filter(Boolean).join(' · ')}
+              onClick={() => { setSelectedId(m.id); setError(null); setConfirmClear('') }}>
+              {avatarFor(m, 40)}
+              <span className={ui.info}>
+                <span className={ui.between}>
+                  <span className={ui.ellipsis}><strong>{m.displayName || m.handle}</strong>　@{m.handle}</span>
+                  {state(m)}
+                </span>
+                <span className={ui.ellipsis}>
+                  {lookupRole(m)?.config.name || m.roleId} · {formatScope(t, m.roleScope)} · {formatRuntime(t, m.runtime)}
+                  {m.modelOverride && ' · ' + m.modelOverride}
+                </span>
+                <span className={ui.facts}>
+                  <span>{scope(m)}</span>
+                  <span>{t('membersTodayTokens', { tokens: m.todayTokens })}</span>
+                  <span>{t('membersTotalTokens', { tokens: m.totalTokens ?? m.todayTokens })}</span>
+                </span>
+                {(m.state === 'paused' || m.state === 'error') && m.lastError &&
+                  <span className={ui.warning}>{t('memberDmPausedReason', { reason: m.lastError })}</span>}
+                {!!m.pendingQueueCount && <span className={ui.warning}>{t('membersPendingQueue', { count: m.pendingQueueCount })}</span>}
+                {m.waitingDirLockBy && <span className={ui.warning}>{t('membersWaitingDirLock', { holders: m.waitingDirLockBy })}</span>}
+                {m.configStale && <span className={ui.warning}>{t('membersConfigStale')}</span>}
+              </span>
             </button>
-          </div>
-          {error && (
-            <p style={{ color: 'var(--dsw-alias-state-error-primary, #cf222e)', margin: '8px 0 0' }}>{error}</p>
           )}
-        </div>
-
-        {snapshot.members.length === 0 ? (
-          <div className={styles.card}>
-            <p className={styles.muted}>{t('membersEmpty')}</p>
-          </div>
-        ) : (
-          (() => {
-            const colorByHandle = buildMemberColorIndexMap(snapshot.members)
-            return snapshot.members.map(m => {
-              const toneIdx = colorByHandle.get(m.handle.toLowerCase())
-              return (
-            <div
-              key={m.id}
-              className={styles.card}
-              style={{
-                borderColor: selected?.id === m.id ? 'var(--dsw-alias-brand-primary, #0969da)' : undefined,
-                cursor: 'pointer',
-              }}
-              onClick={() => setSelectedId(m.id)}
-            >
-              <div className={styles.row} style={{ justifyContent: 'space-between' }}>
-                <div className={styles.row}>
-                  <MemberAvatar
-                    kind="member"
-                    avatarId={resolveMemberAvatarId(m, toneIdx)}
-                    runtime={m.runtime}
-                    size={28}
-                    toneIdx={toneIdx}
-                  />
-                  <strong>@{m.handle}</strong>
-                  {m.displayName && m.displayName !== m.handle && (
-                    <span className={styles.muted}>({m.displayName})</span>
-                  )}
-                  <span className={styles.badge}>
-                    {m.memberScope === 'global' ? t('memberGlobalBadge') : t('memberProjectBadge')}
-                  </span>
-                  <span className={styles.badge}>
-                    {m.roleId} ({formatScope(t, m.roleScope)})
-                  </span>
-                  <span className={styles.badge}>{formatRuntime(t, m.runtime)}</span>
-                  <span
-                    className={`${styles.badge} ${
-                      m.state === 'paused' || m.state === 'error' ? styles.badgeWarn : ''
-                    }`}
-                    title={m.lastError ? `${formatMemberState(t, m.state)}: ${m.lastError}` : undefined}
-                  >
-                    {formatMemberState(t, m.state)}
-                  </span>
-                  {(m.pendingQueueCount ?? 0) > 0 && (
-                    <span className={`${styles.badge} ${styles.badgeWarn}`}>
-                      {t('membersPendingQueue', { count: m.pendingQueueCount ?? 0 })}
-                    </span>
-                  )}
-                  {m.waitingDirLockBy && (
-                    <span className={`${styles.badge} ${styles.badgeWarn}`}>
-                      {t('membersWaitingDirLock', { holders: m.waitingDirLockBy })}
-                    </span>
-                  )}
-                  {m.configStale && (
-                    <span className={`${styles.badge} ${styles.badgeWarn}`}>{t('membersConfigStale')}</span>
-                  )}
-                </div>
-                <div className={styles.row} style={{ gap: 10 }}>
-                  <span className={styles.muted}>{t('membersTodayTokens', { tokens: m.todayTokens })}</span>
-                  <span className={styles.muted}>
-                    {t('membersTotalTokens', { tokens: m.totalTokens ?? m.todayTokens })}
-                  </span>
+        />
+        <aside className={ui.detail} key={selected?.id}>
+          {error && <p role="alert" className={ui.error}>{error}</p>}
+          {!selected ? <p className={ui.empty}>{t(snapshot.members.length ? 'mgNoMatch' : 'membersSelectHint')}</p> : <>
+            <div className={ui.hero}>
+              <div className={ui.identity}>
+                {avatarFor(selected, 56)}
+                <div>
+                  <div className={ui.wrap}>
+                    <MemberName member={selected} disabled={busy} onSave={async displayName => {
+                      await api.renameMember({ ...memberRef, displayName })
+                      await onRefresh()
+                    }} />
+                    {state(selected)}
+                  </div>
+                  <span className={ui.sub}>@{selected.handle} · {scope(selected)}</span>
                 </div>
               </div>
-              {(m.state === 'paused' || m.state === 'error') && m.lastError && (
-                <div
-                  style={{
-                    marginTop: 6,
-                    fontSize: 12,
-                    color: 'var(--dsw-alias-state-warning-primary, #9a6700)',
-                  }}
-                >
-                  {t('memberDmPausedReason', { reason: m.lastError })}
-                </div>
-              )}
-              <div className={styles.row} style={{ marginTop: 8 }}>
-                {m.runtime === 'dsh' && m.binding?.sessionId && api.openNativeSession && (
-                  <button
-                    type="button"
-                    className={`${styles.btn} ${styles.btnPrimary}`}
-                    onClick={e => {
-                      e.stopPropagation()
-                      api.openNativeSession?.(m.binding!.sessionId!)
-                    }}
-                  >
+              <div className={ui.actions}>
+                {selected.runtime === 'dsh' && selected.binding?.sessionId && api.openNativeSession &&
+                  <button type="button" className={ui.accent} onClick={() => api.openNativeSession?.(selected.binding!.sessionId!)}>
                     {t('membersOpenNativeSession')}
-                  </button>
-                )}
-                {m.state !== 'paused' && m.state !== 'archived' && (
-                  <button
-                    type="button"
-                    className={styles.btn}
-                    disabled={busy}
-                    onClick={e => {
-                      e.stopPropagation()
-                      void runAction(async () => {
-                        await api.setMemberState({ teamId: snapshot.team.id, memberId: m.id, state: 'paused' })
-                      })
-                    }}
-                  >
-                    {t('membersPause')}
-                  </button>
-                )}
-                {(m.state === 'paused' || m.state === 'error') && (
-                  <button
-                    type="button"
-                    className={`${styles.btn} ${styles.btnPrimary}`}
-                    disabled={busy}
-                    onClick={e => {
-                      e.stopPropagation()
-                      void runAction(async () => {
-                        await api.setMemberState({ teamId: snapshot.team.id, memberId: m.id, state: 'idle' })
-                      })
-                    }}
-                  >
-                    {t('membersResume')}
-                  </button>
-                )}
-                {(m.pendingQueueCount ?? 0) > 0 && (
-                  <button
-                    type="button"
-                    className={styles.btn}
-                    onClick={e => {
-                      e.stopPropagation()
-                      setSelectedId(m.id)
-                    }}
-                  >
-                    {t('membersViewQueueBtn', { count: m.pendingQueueCount ?? 0 })}
-                  </button>
-                )}
-                {(m.pendingQueueCount ?? 0) > 0 && api.clearMemberQueue && (
-                  <button
-                    type="button"
-                    className={styles.btn}
-                    disabled={busy}
-                    onClick={e => {
-                      e.stopPropagation()
-                      void runAction(async () => {
-                        await api.clearMemberQueue!({ teamId: snapshot.team.id, memberId: m.id })
-                      })
-                    }}
-                  >
-                    {t('membersClearQueueBtn', { count: m.pendingQueueCount ?? 0 })}
-                  </button>
-                )}
-                <button
-                  type="button"
-                  className={styles.btn}
-                  disabled={busy}
-                  onClick={e => {
-                    e.stopPropagation()
-                    void runAction(async () => {
-                      await api.rebuildMemberSession(snapshot.team.id, m.id)
-                    })
-                  }}
-                >
+                  </button>}
+                {selected.state === 'paused' && api.updateMember &&
+                  <button type="button" className={ui.accent} disabled={busy} onClick={() => setEditingMemberId(selected.id)}>
+                    {t('mgEditMember')}
+                  </button>}
+                {selected.state !== 'paused' && selected.state !== 'archived' &&
+                  <button type="button" disabled={busy} onClick={() => void setState('paused')}>{t('membersPause')}</button>}
+                {(selected.state === 'paused' || selected.state === 'error') &&
+                  <button type="button" disabled={busy} onClick={() => void setState('idle')}>{t('membersResume')}</button>}
+                {pending > 0 && <button type="button" onClick={() => queue.current?.scrollIntoView?.({ block: 'nearest' })}>
+                  {t('membersViewQueueBtn', { count: pending })}
+                </button>}
+                <button type="button" disabled={busy} onClick={() => void runAction(() => api.rebuildMemberSession(teamId, selected.id))}>
                   {t('membersRebuildSession')}
                 </button>
-                {m.state === 'paused' && api.updateMember && (
-                  <button
-                    type="button"
-                    className={styles.btn}
-                    disabled={busy}
-                    onClick={e => {
-                      e.stopPropagation()
-                      setEditingMember(m)
-                    }}
-                  >
-                    {t('membersEditBtn')}
-                  </button>
-                )}
-                <button
-                  type="button"
-                  className={styles.btn}
-                  disabled={busy}
-                  onClick={e => {
-                    e.stopPropagation()
-                    setRenameError(null)
-                    setRenameValue(m.displayName || m.handle)
-                    setRenamingMember(m)
-                  }}
-                >
-                  {t('membersRenameBtn')}
-                </button>
-                {m.state !== 'archived' && (
-                  <button
-                    type="button"
-                    className={styles.btn}
-                    disabled={busy}
-                    onClick={e => {
-                      e.stopPropagation()
-                      void runAction(async () => {
-                        await api.setMemberState({ teamId: snapshot.team.id, memberId: m.id, state: 'archived' })
-                      })
-                    }}
-                  >
-                    {t('membersArchive')}
-                  </button>
-                )}
-                <button
-                  type="button"
-                  className={`${styles.btn} ${styles.btnDanger}`}
-                  disabled={busy}
-                  onClick={e => {
-                    e.stopPropagation()
-                    setDeleteError(null)
-                    setDeletingMember(m)
-                  }}
-                >
-                  {t('membersDeleteBtn')}
-                </button>
+                {selected.state !== 'archived' &&
+                  <button type="button" disabled={busy} onClick={() => void setState('archived')}>{t('membersArchive')}</button>}
+                <button type="button" disabled={busy} className={ui.danger}
+                  onClick={() => { setDeleteError(null); setDeletingMember(selected) }}>{t('membersDeleteBtn')}</button>
               </div>
             </div>
-              )
-            })
-          })()
-        )}
-      </div>
-
-      <aside className={styles.splitPane}>
-        {selected ? (
-          <div className={styles.card}>
-            <h4 style={{ margin: '0 0 8px' }}>{t('membersDetailHeading', { handle: selected.handle })}</h4>
-            <div className={styles.muted}>
-              {t('membersDetailDisplayName', { name: selected.displayName || selected.handle })}
+            {selected.lastError && <p className={ui.warning}>{t('membersDetailError', { message: selected.lastError })}</p>}
+            {selected.configStale && <p className={ui.warning}>{t('membersConfigStale')}</p>}
+            {selected.waitingDirLockBy && <p className={ui.warning}>{t('membersWaitingDirLock', { holders: selected.waitingDirLockBy })}</p>}
+            <div className={ui.metrics}>
+              <div>{t('mgToday')}<strong>{selected.todayTokens.toLocaleString()}</strong>
+                {!!limit && <div className={ui.usage}>
+                  <span>{(selected.todayTokens / limit * 100).toFixed(2)}%</span>
+                  <progress max={limit} value={selected.todayTokens} aria-label={t('mgToday')} />
+                </div>}
+              </div>
+              <div>{t('mgTotal')}<strong>{(selected.totalTokens ?? selected.todayTokens).toLocaleString()}</strong>
+                {!!limit && <small>{t('mgDaily', { count: limit.toLocaleString() })}</small>}
+              </div>
+              <div data-pending={pending > 0}>{t('mgQueue')}<strong>{pending}</strong>
+                {pending > 0 && api.clearMemberQueue &&
+                  <button type="button" onClick={() => setConfirmClear(selected.id)} disabled={busy}>
+                    {t('membersClearQueueBtn', { count: pending })}
+                  </button>}
+              </div>
             </div>
-            <div className={styles.muted}>
-              {t('membersDetailRuntime', { runtime: formatRuntime(t, selected.runtime) })}
-            </div>
-            {selected.modelOverride && (
-              <div className={styles.muted}>
-                {t('membersDetailModel', { model: selected.modelOverride })}
+            {pending > 0 && confirmClear === selected.id && (
+              <div role="alert" className={ui.warning}>
+                {t('clearQueueModalWarning', { handle: selected.handle, count: pending })}
+                <button type="button" disabled={busy} onClick={() => {
+                  setConfirmClear('')
+                  void runAction(() => api.clearMemberQueue?.(memberRef))
+                }}>{t('clearQueueConfirmBtn')}</button>
+                <button type="button" onClick={() => setConfirmClear('')}>{t('cancel')}</button>
               </div>
             )}
-            {selected.reasoningEffort && (
-              <div className={styles.muted}>
-                {t('membersDetailReasoningEffort', {
-                  effort: formatReasoningEffort(t, selected.reasoningEffort),
-                })}
-              </div>
-            )}
-            <div className={styles.muted}>
-              {t('membersDetailRole', { roleId: selected.roleId, scope: formatScope(t, selected.roleScope) })}
-            </div>
-            <div className={styles.muted}>
-              {t('membersDetailWorktree', { path: selected.worktree?.path ?? t('na') })}
-            </div>
-            <div className={styles.muted}>
-              {t('membersDetailBranch', { branch: selected.worktree?.branch || t('na') })}
-            </div>
-            <div className={styles.muted}>
-              {t('membersDetailTodayTokens', { tokens: selected.todayTokens })}
-            </div>
-            <div className={styles.muted}>
-              {t('membersDetailTotalTokens', { tokens: selected.totalTokens ?? selected.todayTokens })}
-            </div>
-            {selected.lastError && (
-              <p style={{ color: 'var(--dsw-alias-state-error-primary, #cf222e)' }}>
-                {t('membersDetailError', { message: selected.lastError })}
-              </p>
-            )}
+            <h3>{t('mgEnvironment')}</h3>
+            <dl className={ui.props}>
+              <dt>{t('memberRoleLabel')}</dt><dd>{role?.config.name} · {selected.roleId} · {formatScope(t, selected.roleScope)}</dd>
+              <dt>{t('membersRuntimeAria')}</dt><dd>{formatRuntime(t, selected.runtime)}</dd>
+              <dt>{t('mgModel')}</dt><dd>{selected.modelOverride || role?.config.runtime.model?.[selected.runtime] || t('na')}
+                {selected.reasoningEffort && ' · ' + formatReasoningEffort(t, selected.reasoningEffort)}</dd>
+              <dt>{t('mgTree')}</dt><dd>{selected.worktree?.path ?? t('na')} · {selected.worktree?.branch || t('na')}</dd>
+            </dl>
             {(selected.pendingQueueCount ?? 0) > 0 && (
-              <div style={{ marginTop: 12 }}>
-                <h5 style={{ margin: '0 0 6px' }}>
+              <div ref={queue} className={ui.section}>
+                <h3>
                   {t('membersPendingBucketsHeading', { count: selected.pendingQueueCount ?? 0 })}
-                </h5>
-                {selected.waitingDirLockBy && (
-                  <div style={{ marginBottom: 6 }}>
-                    <span className={`${styles.badge} ${styles.badgeWarn}`}>
-                      {t('membersWaitingDirLock', { holders: selected.waitingDirLockBy })}
-                    </span>
-                  </div>
-                )}
+                </h3>
                 {(selected.pendingBuckets ?? []).length === 0 ? (
                   <div className={styles.muted}>{t('queueModalEmpty')}</div>
                 ) : (
@@ -864,15 +491,11 @@ export function MembersPage({ snapshot, api, onRefresh }: MembersPageProps): Rea
                 )}
               </div>
             )}
-            <h5 style={{ margin: '12px 0 6px' }}>{t('membersRecentRunsHeading', { count: memberRuns.length })}</h5>
+            <h3>{t('membersRecentRunsHeading', { count: memberRuns.length })}</h3>
             {memberRuns.slice(0, 6).map(r => (
               <div
                 key={r.id}
-                style={{
-                  marginBottom: 6,
-                  paddingBottom: 6,
-                  borderBottom: '1px solid var(--dsw-alias-border-l2, #eaeef2)',
-                }}
+                className={ui.run}
               >
                 <div className={styles.row} style={{ justifyContent: 'space-between' }}>
                   <span className={styles.mono}>{r.id.slice(0, 12)}</span>
@@ -885,37 +508,253 @@ export function MembersPage({ snapshot, api, onRefresh }: MembersPageProps): Rea
                 )}
               </div>
             ))}
-          </div>
-        ) : (
-          <div className={styles.card}>
-            <p className={styles.muted}>{t('membersSelectHint')}</p>
-          </div>
-        )}
-      </aside>
 
-      {addMemberModal && typeof document !== 'undefined' && document.body
-        ? createPortal(addMemberModal, document.body)
-        : addMemberModal}
-      <EditMemberModal
-        open={editingMember !== null}
-        member={editingMember}
-        toneIdx={
-          editingMember
-            ? buildMemberColorIndexMap(snapshot.members).get(editingMember.handle.toLowerCase())
-            : undefined
-        }
-        team={snapshot.team}
-        roles={snapshot.roles}
-        api={api}
-        onClose={() => setEditingMember(null)}
-        onSaved={onRefresh}
-      />
-      {renameModal && typeof document !== 'undefined' && document.body
-        ? createPortal(renameModal, document.body)
-        : renameModal}
+          </>}
+        </aside>
+        {addOpen && <Drawer title={t('membersAddHeading')} busy={addBusy} onClose={closeAddModal}>
+          <form className={ui.memberForm} aria-label={t('membersAddHeading')} onSubmit={e => void handleAdd(e)}>
+            <div className={ui.pair}>
+              <div className={styles.modalField}>
+                <label className={styles.tcTaskFieldLabel} htmlFor="tc-members-modal-scope">
+                  {t('memberScopeLabel')}
+                </label>
+                <select
+                  id="tc-members-modal-scope"
+                  aria-label={t('memberScopeLabel')}
+                  className={styles.tcTaskSelect}
+                  value={memberScope}
+                  onChange={e => setMemberScope(e.target.value as MemberScope)}
+                >
+                  <option value="project">{t('memberScopeProject')}</option>
+                  <option value="global">{t('memberScopeGlobal')}</option>
+                </select>
+              </div>
+
+              <div className={styles.modalField}>
+                <label className={styles.tcTaskFieldLabel} htmlFor="tc-member-project">{t('memberProjectLabel')}</label>
+                <input id="tc-member-project" disabled className={styles.tcTaskInput}
+                  value={memberScope === 'global' ? t('memberScopeGlobal') : snapshot.team.name} />
+              </div>
+            </div>
+
+            <div className={ui.pair}>
+              <div className={styles.modalField}>
+                <label className={styles.tcTaskFieldLabel} htmlFor="tc-members-modal-handle">
+                  {t('membersHandleAria')} *
+                </label>
+                <input
+                  id="tc-members-modal-handle"
+                  aria-label={t('membersHandleAria')}
+                  className={styles.tcTaskInput}
+                  placeholder={t('membersHandlePlaceholder')}
+                  value={handle}
+                  onChange={e => {
+                    setHandle(e.target.value)
+                    setAddError(null)
+                  }}
+                  autoFocus
+                />
+              </div>
+
+              <div className={styles.modalField}>
+                <label className={styles.tcTaskFieldLabel} htmlFor="tc-members-modal-display">
+                  {t('membersDisplayNameAria')}
+                </label>
+                <input
+                  id="tc-members-modal-display"
+                  aria-label={t('membersDisplayNameAria')}
+                  className={styles.tcTaskInput}
+                  placeholder={t('memberDisplayNamePlaceholder')}
+                  value={displayName}
+                  onChange={e => setDisplayName(e.target.value)}
+                />
+              </div>
+            </div>
+
+            <div className={styles.modalField}>
+              <label className={styles.tcTaskFieldLabel} htmlFor="tc-members-modal-role">
+                {t('membersRolePackAria')}
+              </label>
+              <RolePackDropdown
+                id="tc-members-modal-role"
+                ariaLabel={t('membersRolePackAria')}
+                roles={selectableRoles}
+                value={roleKey}
+                onChange={(nextKey, found) => {
+                  setRoleKey(nextKey)
+                  if (found.config.runtime.default !== runtime) {
+                    setRuntime(found.config.runtime.default)
+                    setModelOverride('')
+                    setReasoningEffort('')
+                    setSelectedModelInfo(undefined)
+                  }
+                }}
+              />
+            </div>
+
+            <div className={styles.modalField}>
+              <label className={styles.tcTaskFieldLabel} htmlFor="tc-members-modal-runtime">
+                {t('membersRuntimeAria')}
+              </label>
+              <select
+                id="tc-members-modal-runtime"
+                aria-label={t('membersRuntimeAria')}
+                className={styles.tcTaskSelect}
+                value={runtime}
+                onChange={e => {
+                  setRuntime(e.target.value as RuntimeKind)
+                  setModelOverride('')
+                  setReasoningEffort('')
+                  setSelectedModelInfo(undefined)
+                }}
+              >
+                {allowedRuntimes.map(rt => (
+                  <option key={rt} value={rt}>
+                    {formatRuntime(t, rt)}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className={styles.modalField}>
+              <span className={styles.tcTaskFieldLabel}>{t('memberAvatarLabel')}</span>
+              <MemberAvatarPicker value={avatar} runtime={runtime} onChange={setAvatar} />
+            </div>
+
+            <div className={ui.pair}>
+              <div className={styles.modalField}>
+                <label className={styles.tcTaskFieldLabel} htmlFor="tc-members-modal-model">
+                  {t('membersModelOverrideAria')}
+                </label>
+                <ModelOverrideDropdown
+                  id="tc-members-modal-model"
+                  ariaLabel={t('membersModelOverrideAria')}
+                  runtime={runtime}
+                  roleDefaultModel={selectedRole?.config.runtime.model?.[runtime]}
+                  value={modelOverride}
+                  api={api}
+                  onChange={setModelOverride}
+                  onSelectedModelInfoChange={handleSelectedModelInfoChange}
+                />
+              </div>
+
+              <div className={styles.modalField}>
+                <label className={styles.tcTaskFieldLabel} htmlFor="tc-members-modal-reasoning-effort">
+                  {t('memberReasoningEffortLabel')}
+                </label>
+                <ReasoningEffortSelect
+                  id="tc-members-modal-reasoning-effort"
+                  ariaLabel={t('memberReasoningEffortLabel')}
+                  className={styles.tcTaskSelect}
+                  selectedModel={selectedModelInfo}
+                  value={reasoningEffort}
+                  onChange={setReasoningEffort}
+                />
+              </div>
+            </div>
+
+            {addError && (
+              <p style={{ color: 'var(--dsw-alias-state-error-primary, #cf222e)', margin: '0 0 8px' }}>{addError}</p>
+            )}
+
+            <div className={ui.footer}>
+              <button type="button" className={styles.btn} disabled={addBusy} onClick={closeAddModal}>
+                {t('cancel')}
+              </button>
+              <button
+                type="submit"
+                className={ui.primary}
+                disabled={addBusy || !handle.trim().replace(/^@/, '') || !selectedRole}
+              >
+                {addBusy ? t('membersCreating') : t('membersAddBtn')}
+              </button>
+            </div>
+          </form>
+        </Drawer>}
+        <EditMemberModal drawer
+          open={editingMember !== null}
+          member={editingMember}
+          toneIdx={
+            editingMember
+              ? colors.get(editingMember.handle.toLowerCase())
+              : undefined
+          }
+          team={snapshot.team}
+          roles={snapshot.roles}
+          api={api}
+          onClose={() => setEditingMemberId(null)}
+          onSaved={onRefresh}
+        />
+      </div>
       {deleteModal && typeof document !== 'undefined' && document.body
         ? createPortal(deleteModal, document.body)
         : deleteModal}
+    </>
+  )
+}
+
+function MemberName({ member, disabled, onSave }: {
+  member: Member
+  disabled: boolean
+  onSave: (name: string) => Promise<void>
+}) {
+  const { t } = useI18n()
+  const [name, setName] = useState<string | null>(null)
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+  const trigger = React.useRef<HTMLButtonElement>(null)
+  const restoreFocus = React.useRef(false)
+  useEffect(() => {
+    if (name === null && restoreFocus.current) {
+      trigger.current?.focus({ preventScroll: true })
+      restoreFocus.current = false
+    }
+  }, [name])
+  const current = member.displayName || member.handle
+  const cancel = () => {
+    setName(null)
+    setError('')
+    restoreFocus.current = true
+  }
+  const save = async () => {
+    if (busy || disabled) return
+    const next = name?.trim()
+    if (!next) return setError(t('mgNameRequired'))
+    if (next === current) return cancel()
+    setBusy(true)
+    try {
+      await onSave(next)
+      cancel()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+  return name === null ? (
+    <div className={ui.name}>
+      <h2>{current}</h2>
+      <button type="button" disabled={disabled} ref={trigger} aria-label={t('membersRenameBtn')}
+        title={t('membersRenameModalTitle')} onClick={() => setName(current)}><Icon name="pencil" /></button>
+    </div>
+  ) : (
+    <div>
+      <div className={ui.name}>
+        <input autoFocus value={name} readOnly={busy} aria-label={t('membersDisplayNameAria')}
+          aria-invalid={!!error} onFocus={e => e.currentTarget.select()}
+          onChange={e => { setName(e.target.value); setError('') }}
+          onKeyDown={e => {
+            if (e.nativeEvent.isComposing || e.keyCode === 229 || busy) return
+            if (e.key !== 'Escape' && e.key !== 'Enter') return
+            e.preventDefault()
+            e.stopPropagation()
+            if (e.key === 'Escape') cancel()
+            else void save()
+          }} />
+        <button type="button" className={ui.accent} aria-label={t('membersRenameSaveBtn')} disabled={busy || disabled} onClick={() => void save()}>✓</button>
+        <button type="button" disabled={busy} aria-label={t('cancel')} onClick={cancel}>×</button>
+      </div>
+      <small aria-live="polite" className={error ? ui.error : ui.sub}>{error || t('mgNameTip')}</small>
     </div>
   )
 }

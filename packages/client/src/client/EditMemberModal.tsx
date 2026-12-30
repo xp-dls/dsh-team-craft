@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type {
   LoadedRolePack,
@@ -16,9 +16,12 @@ import {
 } from './MemberAvatar.js'
 import { ModelOverrideDropdown, ReasoningEffortSelect } from './ModelOverrideDropdown.js'
 import type { TeamCraftClientApi } from './types.js'
+import { Drawer } from './Management.js'
+import ui from './management.module.css'
 import styles from './styles.module.css'
 
 export interface EditMemberModalProps {
+  readonly drawer?: boolean
   readonly open: boolean
   readonly member: Member | null
   readonly toneIdx?: number
@@ -31,6 +34,7 @@ export interface EditMemberModalProps {
 
 export function EditMemberModal({
   open,
+  drawer = false,
   member,
   toneIdx,
   team,
@@ -52,8 +56,15 @@ export function EditMemberModal({
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
+  const prevInitKeyRef = useRef<string | null>(null)
   useEffect(() => {
-    if (!open || !member) return
+    if (!open || !member) {
+      prevInitKeyRef.current = null
+      return
+    }
+    const initKey = `${member.id}`
+    if (prevInitKeyRef.current === initKey) return
+    prevInitKeyRef.current = initKey
     setRuntime(member.runtime)
     setDisplayName(member.displayName ?? '')
     setAvatar(resolveMemberAvatarId(member, toneIdx))
@@ -64,13 +75,13 @@ export function EditMemberModal({
   }, [open, member, toneIdx])
 
   useEffect(() => {
-    if (!open) return
+    if (!open || drawer) return
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !busy) onClose()
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [open, busy, onClose])
+  }, [open, busy, onClose, drawer])
 
   const handleSelectedModelInfoChange = useCallback((model: RuntimeModelInfo | undefined) => {
     setSelectedModelInfo(model)
@@ -130,6 +141,170 @@ export function EditMemberModal({
     }
   }
 
+  const form = (
+    <form className={drawer ? ui.memberForm : undefined} onSubmit={e => void handleSubmit(e)}>
+      <div className={drawer ? ui.pair : undefined}>
+        <div className={styles.modalField}>
+          <label className={styles.muted} htmlFor="tc-edit-member-scope">
+            {t('memberScopeLabel')}
+          </label>
+          <select
+            id="tc-edit-member-scope"
+            aria-label={t('memberScopeLabel')}
+            className={styles.select}
+            value={memberScope}
+            disabled
+          >
+            <option value="project">{t('memberScopeProject')}</option>
+            <option value="global">{t('memberScopeGlobal')}</option>
+          </select>
+        </div>
+        <div className={styles.modalField}>
+          <label className={styles.muted} htmlFor="tc-edit-member-project">
+            {t('memberProjectLabel')}
+          </label>
+          <select
+            id="tc-edit-member-project"
+            aria-label={t('memberProjectLabel')}
+            className={styles.select}
+            value={team.id}
+            disabled
+          >
+            <option value={team.id}>
+              {team.name} ({team.workspacePath})
+            </option>
+          </select>
+        </div>
+      </div>
+
+      <div className={drawer ? ui.pair : undefined}>
+        <div className={styles.modalField}>
+          <label className={styles.muted} htmlFor="tc-edit-member-handle">
+            {t('memberHandleLabel')}
+          </label>
+          <input
+            id="tc-edit-member-handle"
+            aria-label={t('memberHandleLabel')}
+            className={styles.input}
+            value={member.handle}
+            disabled
+          />
+        </div>
+        <div className={styles.modalField}>
+          <label className={styles.muted} htmlFor="tc-edit-member-display">
+            {t('memberDisplayNameLabel')}
+          </label>
+          <input
+            id="tc-edit-member-display"
+            aria-label={t('memberDisplayNameLabel')}
+            className={styles.input}
+            placeholder={t('memberDisplayNamePlaceholder')}
+            value={displayName}
+            onChange={e => setDisplayName(e.target.value)}
+          />
+        </div>
+      </div>
+
+      <div className={styles.modalField}>
+        <label className={styles.tcTaskFieldLabel} htmlFor="tc-edit-member-role">
+          {t('memberRoleLabel')}
+        </label>
+        <select
+          id="tc-edit-member-role"
+          aria-label={t('memberRoleLabel')}
+          className={styles.select}
+          value={roleKey}
+          disabled
+        >
+          <option value={roleKey}>{roleLabel}</option>
+        </select>
+      </div>
+
+      <div className={styles.modalField}>
+        <label className={styles.muted} htmlFor="tc-edit-member-harness">
+          {t('memberHarnessLabel')}
+        </label>
+        <select
+          id="tc-edit-member-harness"
+          aria-label={t('memberHarnessLabel')}
+          className={styles.select}
+          value={runtime}
+          onChange={e => {
+            setRuntime(e.target.value as RuntimeKind)
+            setModelOverride('')
+            setReasoningEffort('')
+            setSelectedModelInfo(undefined)
+          }}
+        >
+          {allowedRuntimes.map(rt => (
+            <option key={rt} value={rt}>
+              {formatRuntime(t, rt)}
+            </option>
+          ))}
+        </select>
+      </div>
+
+      <div className={styles.modalField}>
+        <span className={styles.muted}>{t('memberAvatarLabel')}</span>
+        <MemberAvatarPicker value={avatar} runtime={runtime} onChange={setAvatar} />
+      </div>
+
+      <div className={drawer ? ui.pair : undefined}>
+        <div className={styles.modalField}>
+          <label className={styles.muted} htmlFor="tc-edit-member-model">
+            {t('memberModelOverrideLabel')}
+          </label>
+          <ModelOverrideDropdown
+            id="tc-edit-member-model"
+            ariaLabel={t('memberModelOverrideLabel')}
+            runtime={runtime}
+            roleDefaultModel={matchedRole?.config.runtime.model?.[runtime]}
+            value={modelOverride}
+            api={api}
+            onChange={setModelOverride}
+            onSelectedModelInfoChange={handleSelectedModelInfoChange}
+          />
+        </div>
+        <div className={styles.modalField}>
+          <label className={styles.muted} htmlFor="tc-edit-member-reasoning-effort">
+            {t('memberReasoningEffortLabel')}
+          </label>
+          <ReasoningEffortSelect
+            id="tc-edit-member-reasoning-effort"
+            ariaLabel={t('memberReasoningEffortLabel')}
+            className={styles.select}
+            selectedModel={selectedModelInfo}
+            value={reasoningEffort}
+            onChange={setReasoningEffort}
+          />
+        </div>
+      </div>
+
+      {error && (
+        <p style={{ color: 'var(--dsw-alias-state-error-primary, #cf222e)', margin: '4px 0 0' }}>
+          {error}
+        </p>
+      )}
+
+      <div className={drawer ? ui.footer : styles.modalFooter}>
+        <button type="button" className={styles.btn} disabled={busy} onClick={onClose}>
+          {t('cancel')}
+        </button>
+        <button
+          type="submit"
+          className={drawer ? ui.primary : `${styles.btn} ${styles.btnPrimary}`}
+          disabled={busy}
+        >
+          {busy ? t('editMemberSaving') : t('editMemberSaveBtn')}
+        </button>
+      </div>
+    </form>
+  )
+
+  if (drawer) {
+    return <Drawer title={t('editMemberModalTitle')} busy={busy} onClose={onClose}>{form}</Drawer>
+  }
+
   const dialog = (
     <div
       className={styles.modalBackdrop}
@@ -157,160 +332,7 @@ export function EditMemberModal({
           </button>
         </div>
 
-        <form onSubmit={e => void handleSubmit(e)}>
-          <div className={styles.modalField}>
-            <label className={styles.muted} htmlFor="tc-edit-member-scope">
-              {t('memberScopeLabel')}
-            </label>
-            <select
-              id="tc-edit-member-scope"
-              aria-label={t('memberScopeLabel')}
-              className={styles.select}
-              value={memberScope}
-              disabled
-            >
-              <option value="project">{t('memberScopeProject')}</option>
-              <option value="global">{t('memberScopeGlobal')}</option>
-            </select>
-          </div>
-
-          <div className={styles.modalField}>
-            <label className={styles.muted} htmlFor="tc-edit-member-project">
-              {t('memberProjectLabel')}
-            </label>
-            <select
-              id="tc-edit-member-project"
-              aria-label={t('memberProjectLabel')}
-              className={styles.select}
-              value={team.id}
-              disabled
-            >
-              <option value={team.id}>
-                {team.name} ({team.workspacePath})
-              </option>
-            </select>
-          </div>
-
-          <div className={styles.modalField}>
-            <label className={styles.muted} htmlFor="tc-edit-member-handle">
-              {t('memberHandleLabel')}
-            </label>
-            <input
-              id="tc-edit-member-handle"
-              aria-label={t('memberHandleLabel')}
-              className={styles.input}
-              value={member.handle}
-              disabled
-            />
-          </div>
-
-          <div className={styles.modalField}>
-            <label className={styles.tcTaskFieldLabel} htmlFor="tc-edit-member-role">
-              {t('memberRoleLabel')}
-            </label>
-            <select
-              id="tc-edit-member-role"
-              aria-label={t('memberRoleLabel')}
-              className={styles.select}
-              value={roleKey}
-              disabled
-            >
-              <option value={roleKey}>{roleLabel}</option>
-            </select>
-          </div>
-
-          <div className={styles.modalField}>
-            <label className={styles.muted} htmlFor="tc-edit-member-harness">
-              {t('memberHarnessLabel')}
-            </label>
-            <select
-              id="tc-edit-member-harness"
-              aria-label={t('memberHarnessLabel')}
-              className={styles.select}
-              value={runtime}
-              onChange={e => {
-                setRuntime(e.target.value as RuntimeKind)
-                setModelOverride('')
-                setReasoningEffort('')
-                setSelectedModelInfo(undefined)
-              }}
-            >
-              {allowedRuntimes.map(rt => (
-                <option key={rt} value={rt}>
-                  {formatRuntime(t, rt)}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div className={styles.modalField}>
-            <label className={styles.muted} htmlFor="tc-edit-member-display">
-              {t('memberDisplayNameLabel')}
-            </label>
-            <input
-              id="tc-edit-member-display"
-              aria-label={t('memberDisplayNameLabel')}
-              className={styles.input}
-              placeholder={t('memberDisplayNamePlaceholder')}
-              value={displayName}
-              onChange={e => setDisplayName(e.target.value)}
-            />
-          </div>
-
-          <div className={styles.modalField}>
-            <span className={styles.muted}>{t('memberAvatarLabel')}</span>
-            <MemberAvatarPicker value={avatar} runtime={runtime} onChange={setAvatar} />
-          </div>
-
-          <div className={styles.modalField}>
-            <label className={styles.muted} htmlFor="tc-edit-member-model">
-              {t('memberModelOverrideLabel')}
-            </label>
-            <ModelOverrideDropdown
-              id="tc-edit-member-model"
-              ariaLabel={t('memberModelOverrideLabel')}
-              runtime={runtime}
-              roleDefaultModel={matchedRole?.config.runtime.model?.[runtime]}
-              value={modelOverride}
-              api={api}
-              onChange={setModelOverride}
-              onSelectedModelInfoChange={handleSelectedModelInfoChange}
-            />
-          </div>
-
-          <div className={styles.modalField}>
-            <label className={styles.muted} htmlFor="tc-edit-member-reasoning-effort">
-              {t('memberReasoningEffortLabel')}
-            </label>
-            <ReasoningEffortSelect
-              id="tc-edit-member-reasoning-effort"
-              ariaLabel={t('memberReasoningEffortLabel')}
-              className={styles.select}
-              selectedModel={selectedModelInfo}
-              value={reasoningEffort}
-              onChange={setReasoningEffort}
-            />
-          </div>
-
-          {error && (
-            <p style={{ color: 'var(--dsw-alias-state-error-primary, #cf222e)', margin: '4px 0 0' }}>
-              {error}
-            </p>
-          )}
-
-          <div className={styles.modalFooter}>
-            <button type="button" className={styles.btn} disabled={busy} onClick={onClose}>
-              {t('cancel')}
-            </button>
-            <button
-              type="submit"
-              className={`${styles.btn} ${styles.btnPrimary}`}
-              disabled={busy}
-            >
-              {busy ? t('editMemberSaving') : t('editMemberSaveBtn')}
-            </button>
-          </div>
-        </form>
+        {form}
       </div>
     </div>
   )

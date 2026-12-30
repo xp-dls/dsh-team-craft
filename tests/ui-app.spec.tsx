@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import React from 'react'
+import { parse } from 'yaml'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
@@ -289,6 +290,76 @@ function makeMockApi(snap: TeamSnapshot, overrides: Partial<TeamCraftClientApi> 
 }
 
 describe('TeamCraftApp Multi-Project Sidebar & Pages Web UI', () => {
+  it('edits MCP and role skills in the drawer and renames in place without changing the handle', async () => {
+    const snap = buildFixtureSnapshot()
+    const saveRolePack = vi.fn(async (_req: Parameters<TeamCraftClientApi['saveRolePack']>[0]) => snap.roles[0]!)
+    const renameMember = vi.fn(async (req: Parameters<TeamCraftClientApi['renameMember']>[0]) =>
+      ({ ...snap.members[0]!, displayName: req.displayName }))
+    const api = makeMockApi(snap, { saveRolePack, renameMember })
+    render(<TeamCraftApp api={api} initialTeamId="team-1" locale="en-US" />)
+    fireEvent.click(await screen.findByRole('button', { name: 'More' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Roles & Members' }))
+    const list = await screen.findByRole('region', { name: /Available RolePacks/ })
+    expect(within(list).queryByRole('button', { name: /Edit role|Delete|^Archive$/ })).toBeNull()
+    const archived = within(list).getByRole('button', { name: /^archived 1$/i })
+    fireEvent.click(archived)
+    expect(archived.getAttribute('aria-pressed')).toBe('true')
+    expect(within(list).getByRole('button', { name: 'Archived Role (archived-role)' })).toBeTruthy()
+    expect(within(list).queryByRole('button', { name: 'Reviewer (reviewer)' })).toBeNull()
+    fireEvent.click(within(list).getByRole('button', { name: 'All 3' }))
+    fireEvent.change(within(list).getByRole('searchbox'), { target: { value: 'project-guide' } })
+    expect(within(list).getByRole('button', { name: 'Reviewer (reviewer)' })).toBeTruthy()
+    expect(within(list).queryByRole('button', { name: /Unused Role/ })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: /Add MCP/ }))
+    const drawer = within(screen.getByRole('dialog'))
+    fireEvent.change(drawer.getByLabelText('Server name'), { target: { value: 'team' } })
+    fireEvent.change(drawer.getByLabelText('Command'), { target: { value: 'docs-server' } })
+    fireEvent.click(drawer.getByText('Apply to role'))
+    expect(drawer.getByRole('alert').textContent).toMatch(/team/)
+    fireEvent.change(drawer.getByLabelText('Server name'), { target: { value: 'docs' } })
+    fireEvent.click(drawer.getByText('Apply to role'))
+    fireEvent.click(drawer.getByText('Save Changes'))
+    await waitFor(() => expect(saveRolePack).toHaveBeenCalledTimes(1))
+    const payload = saveRolePack.mock.calls[0]![0]
+    expect(JSON.parse(payload.mcpJsonText!).mcpServers).toEqual({ docs: { transport: 'stdio', command: 'docs-server', args: [] } })
+    expect(parse(payload.roleYamlText).capabilities.mcp).toEqual(['team', 'docs'])
+    expect(payload.skills).toEqual([{ name: 'project-guide', content: snap.roles[0]!.skills[0]!.content }])
+
+    fireEvent.click(await screen.findByRole('button', { name: /Add skill/ }))
+    fireEvent.change(screen.getByLabelText('Skill directory'), { target: { value: 'check-docs' } })
+    fireEvent.change(screen.getByLabelText('SKILL.md'), { target: { value: '# Review docs' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }))
+    await waitFor(() => expect(saveRolePack).toHaveBeenCalledTimes(2))
+    expect(saveRolePack.mock.calls[1]![0].skills).toContainEqual({ name: 'check-docs', content: '# Review docs' })
+
+    fireEvent.click(screen.getByRole('button', { name: /Members \(1\)/ }))
+    const directory = screen.getByRole('region', { name: 'Team Members' })
+    expect(within(directory).queryByRole('button', { name: /Pause$|Rename|Delete/ })).toBeNull()
+    fireEvent.click(within(directory).getByRole('button', { name: /^archived 0$/i }))
+    expect(within(directory).queryByRole('button', { name: /^@rev / })).toBeNull()
+    // Right detail pane also clears when filter hides all members (never leaves stale actions for hidden member)
+    expect(screen.queryByRole('button', { name: 'Delete' })).toBeNull()
+    fireEvent.click(within(directory).getByRole('button', { name: 'Online 1' }))
+    expect(within(directory).getByRole('button', { name: /^@rev / })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Rename' }))
+    expect(screen.queryByRole('dialog')).toBeNull()
+    const input = screen.getByLabelText('Display Name')
+    fireEvent.change(input, { target: { value: '   ' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(input.getAttribute('aria-invalid')).toBe('true')
+    fireEvent.keyDown(input, { key: 'Escape' })
+    expect(screen.queryByLabelText('Display Name')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Rename' }))
+    const next = screen.getByLabelText('Display Name')
+    fireEvent.change(next, { target: { value: '  复核  ' } })
+    fireEvent.keyDown(next, { key: 'Enter', isComposing: true })
+    expect(renameMember).not.toHaveBeenCalled()
+    fireEvent.keyDown(next, { key: 'Enter' })
+    await waitFor(() => expect(renameMember).toHaveBeenCalledWith({
+      teamId: 'team-1', memberId: 'member-1', displayName: '复核',
+    }))
+  })
+
   it('renders project sidebar (main + sub conversations), Team Management (Members/Roles/Runs), Tasks (with human member), Approvals, and Settings', async () => {
     const snap = buildFixtureSnapshot()
     const openNativeSession = vi.fn()
@@ -536,18 +607,25 @@ describe('TeamCraftApp Multi-Project Sidebar & Pages Web UI', () => {
     expect(screen.queryByRole('button', { name: 'Refresh' })).toBeNull()
     expect(screen.getByText('Today Tokens: 500')).toBeTruthy()
     expect(screen.getByText('Total Tokens: 2400')).toBeTruthy()
-    expect(screen.getByText('Runtime Materialization Preview')).toBeTruthy()
-    // Preview button removed; clicking the role row selects it and loads runtime materialization preview
+    // Overview tab does NOT redundantly mount Preview until the Preview sub-tab is selected
+    expect(screen.queryByText('Runtime Materialization Preview')).toBeNull()
     expect(screen.queryByRole('button', { name: 'Preview Materialization' })).toBeNull()
     const reviewerRow = screen.getByRole('button', { name: 'Reviewer (reviewer)' })
     fireEvent.click(reviewerRow)
+    expect(reviewerRow.getAttribute('aria-pressed')).toBe('true')
+    fireEvent.click(screen.getByRole('button', { name: 'Preview' }))
+    expect(screen.getByText('Runtime Materialization Preview')).toBeTruthy()
     await waitFor(() => expect(previewRolePack).toHaveBeenCalledWith('team-1', 'reviewer', 'project'))
     expect(await screen.findByText('id: tc-preview-reviewer')).toBeTruthy()
-    expect(reviewerRow.getAttribute('aria-pressed')).toBe('true')
-    // Create RolePack is now opened via modal rather than rendered inline at the bottom
+    // Switch back to Capabilities overview tab -> Preview unmounts cleanly
+    fireEvent.click(screen.getByRole('button', { name: 'Capabilities' }))
+    expect(screen.queryByText('Runtime Materialization Preview')).toBeNull()
+    // The role drawer stays inside the content area below the toolbar and disables top header navigation while open.
     expect(screen.queryByRole('form', { name: 'Create RolePack' })).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: /\+ Create RolePack/ }))
     const createRoleDialog = screen.getByRole('dialog', { name: 'Create RolePack' })
+    expect(screen.getByRole('group', { name: 'Roles' }).contains(createRoleDialog)).toBe(true)
+    expect((screen.getByRole('button', { name: /Members \(1\)/ }) as HTMLButtonElement).disabled).toBe(true)
     const yamlEditor = within(createRoleDialog).getByLabelText('role.yaml') as HTMLTextAreaElement
     const charterEditor = within(createRoleDialog).getByLabelText('AGENTS.md (Charter)') as HTMLTextAreaElement
     expect(yamlEditor.rows).toBe(16)
@@ -556,39 +634,52 @@ describe('TeamCraftApp Multi-Project Sidebar & Pages Web UI', () => {
     const createRoleIdInput = within(createRoleDialog).getByLabelText('Role ID') as HTMLInputElement
     expect(createRoleIdInput.disabled).toBe(false)
     expect(createRoleIdInput.value).toBe('custom-role')
-    fireEvent.click(within(createRoleDialog).getByText('Cancel'))
+    // Editing `id:` inside role.yaml syncs the Role ID field in create mode, and null `options:` patches safely
+    fireEvent.change(yamlEditor, {
+      target: {
+        value: yamlEditor.value
+          .replace('id: custom-role', 'id: synced-role')
+          .replace(/options:[\s\S]*?capabilities:/, 'options:\ncapabilities:'),
+      },
+    })
+    expect(createRoleIdInput.value).toBe('synced-role')
+    fireEvent.change(within(createRoleDialog).getByLabelText('Codex Sandbox'), { target: { value: 'read-only' } })
+    expect(yamlEditor.value).toContain('sandbox: read-only')
+    // Pressing Escape on window closes the drawer cleanly
+    fireEvent.keyDown(window, { key: 'Escape' })
     expect(screen.queryByRole('dialog', { name: 'Create RolePack' })).toBeNull()
+    expect((screen.getByRole('button', { name: /Members \(1\)/ }) as HTMLButtonElement).disabled).toBe(false)
 
-    const archiveBtns = screen.getAllByRole('button', { name: 'Archive' }) as HTMLButtonElement[]
-    expect(archiveBtns[0]?.disabled).toBe(true)
-    expect(archiveBtns[1]?.disabled).toBe(false)
-    // Clicking Edit opens an inline edit form directly beneath that role row
-    const reviewerEditBtn = screen.getAllByRole('button', { name: 'Edit' })[0]!
-    fireEvent.click(reviewerEditBtn)
-    const inlineEditForm = screen.getByRole('form', { name: 'Edit RolePack: reviewer' })
-    expect(reviewerRow.nextElementSibling).toBe(inlineEditForm)
-    const editRoleIdInput = within(inlineEditForm).getByLabelText('Role ID') as HTMLInputElement
+    expect((screen.getByRole('button', { name: 'Archive' }) as HTMLButtonElement).disabled).toBe(true)
+    fireEvent.click(screen.getByRole('button', { name: 'Unused Role (unused-role)' }))
+    expect((screen.getByRole('button', { name: 'Archive' }) as HTMLButtonElement).disabled).toBe(false)
+    fireEvent.click(reviewerRow)
+    fireEvent.click(screen.getByRole('button', { name: 'Edit role' }))
+    const roleDrawer = screen.getByRole('dialog', { name: 'Edit RolePack: reviewer' })
+    expect(screen.getByRole('group', { name: 'Roles' }).contains(roleDrawer)).toBe(true)
+    expect(reviewerRow.contains(roleDrawer)).toBe(false)
+    const editRoleIdInput = within(roleDrawer).getByLabelText('Role ID') as HTMLInputElement
     expect(editRoleIdInput.disabled).toBe(true)
     expect(editRoleIdInput.value).toBe('reviewer')
-    expect((within(inlineEditForm).getByLabelText('role.yaml') as HTMLTextAreaElement).rows).toBe(16)
-    expect((within(inlineEditForm).getByLabelText('AGENTS.md (Charter)') as HTMLTextAreaElement).rows).toBe(16)
-
-    fireEvent.click(within(inlineEditForm).getByRole('button', { name: 'Cancel' }))
-    expect(screen.queryByRole('form', { name: 'Edit RolePack: reviewer' })).toBeNull()
+    expect((within(roleDrawer).getByLabelText('role.yaml') as HTMLTextAreaElement).rows).toBe(16)
+    expect((within(roleDrawer).getByLabelText('AGENTS.md (Charter)') as HTMLTextAreaElement).rows).toBe(16)
+    fireEvent.click(within(roleDrawer).getByText('Cancel'))
+    expect(screen.queryByRole('dialog', { name: 'Edit RolePack: reviewer' })).toBeNull()
 
     // Switch to Members sub-tab inside Roles & Members
     fireEvent.click(screen.getByRole('button', { name: /Members \(1\)/ }))
     expect(screen.getByText('Today: 500 tokens')).toBeTruthy()
     expect(screen.getByText('Total: 1850 tokens')).toBeTruthy()
-    expect(screen.getByText('Total Tokens: 1850')).toBeTruthy()
+    expect(screen.getByText('1,850')).toBeTruthy()
     const openBtn = await screen.findByRole('button', { name: 'Open Native Session' })
     fireEvent.click(openBtn)
     expect(openNativeSession).toHaveBeenCalledWith('dsh-sess-1')
 
-    // Add Team Member form is now opened via modal rather than rendered inline
+    // The add-member drawer shares the same boundary as the role drawer.
     expect(screen.queryByLabelText('Member handle')).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: /\+ Add Member/ }))
     const addMemberDialog = screen.getByRole('dialog', { name: 'Add Team Member' })
+    expect(screen.getByRole('group', { name: 'Members' }).contains(addMemberDialog)).toBe(true)
 
     // Archived role is hidden from Members RolePack searchable dropdown
     const roleTrigger = within(addMemberDialog).getByRole('combobox', { name: 'RolePack' })
@@ -2749,11 +2840,14 @@ describe('TeamCraftApp Multi-Project Sidebar & Pages Web UI', () => {
     fireEvent.click(await screen.findByRole('button', { name: /^成员(?:\s*\(\d+\)|（\d+）|$)/ }))
     await waitFor(() => expect(screen.getByText('@reviewer')).toBeTruthy())
 
-    const editButtons = screen.getAllByRole('button', { name: '编辑' })
+    expect(screen.queryByRole('button', { name: '编辑成员' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: /^@reviewer ·/ }))
+    const editButtons = screen.getAllByRole('button', { name: '编辑成员' })
     expect(editButtons.length).toBe(1)
 
     fireEvent.click(editButtons[0]!)
     const pageEditDialog = await screen.findByRole('dialog', { name: '编辑团队成员' })
+    expect(screen.getByRole('group', { name: '成员' }).contains(pageEditDialog)).toBe(true)
     expect((within(pageEditDialog).getByLabelText('成员代号（不可重复，同时作为对话名称）') as HTMLInputElement).value).toBe('reviewer')
     expect((within(pageEditDialog).getByLabelText('Harness / 运行时') as HTMLSelectElement).value).toBe('claude')
     expect((within(pageEditDialog).getByLabelText('显示名称（可选）') as HTMLInputElement).value).toBe('代码评审专家')

@@ -264,11 +264,6 @@
   padding: 20px 24px;
 }
 
-.tcRoleModalDialog {
-  max-width: 960px;
-  padding: 20px 24px;
-}
-
 .tcTaskModalGrid2 {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -2251,86 +2246,6 @@
   font-size: 12px;
 }
 
-.tcRoleItem {
-  display: flex;
-  flex-direction: column;
-}
-
-.tcRoleRow {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 8px 10px;
-  border-radius: 8px;
-  border: 1px solid transparent;
-  border-bottom-color: var(--dsw-alias-border-l2, #eaeef2);
-  cursor: pointer;
-  transition: background 120ms ease, border-color 120ms ease;
-}
-
-.tcRoleRow:hover {
-  background: var(--dsw-alias-interactive-bg-hover, rgba(128, 128, 128, 0.08));
-}
-
-.tcRoleRowSelected {
-  background: var(--dsw-alias-button-ghost-active-fill, rgba(9, 105, 218, 0.12));
-  border-color: var(--dsw-alias-button-ghost-active-border, #54aeff);
-}
-
-.tcRoleRowEditing {
-  background: var(--dsw-alias-button-ghost-active-fill, rgba(9, 105, 218, 0.1));
-  border-color: var(--dsw-alias-button-ghost-active-border, #54aeff);
-  border-bottom-left-radius: 0;
-  border-bottom-right-radius: 0;
-}
-
-.tcRoleInlineEditor {
-  margin: 0 0 10px;
-  padding: 12px;
-  border: 1px solid var(--dsw-alias-button-ghost-active-border, #54aeff);
-  border-top: 0;
-  border-bottom-left-radius: 8px;
-  border-bottom-right-radius: 8px;
-  background: var(--dsw-alias-bg-base, var(--dsw-alias-bg-layer-2, #f6f8fa));
-}
-
-.tcRoleEditorGrid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
-  margin-top: 6px;
-  margin-bottom: 8px;
-}
-
-.tcRoleEditorPane {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  min-width: 0;
-}
-
-.tcRoleEditorTextarea {
-  width: 100%;
-  min-height: 296px;
-  padding: 8px 11px;
-  border-radius: 8px;
-  line-height: 1.5;
-  resize: vertical;
-  transition: border-color 0.15s ease, box-shadow 0.15s ease;
-}
-
-.tcRoleEditorTextarea:hover {
-  border-color: var(--dsw-alias-border-l2, #9aa4b2);
-}
-
-.tcRoleEditorTextarea:focus {
-  outline: none;
-  border-color: var(--dsw-alias-brand-primary, #0969da);
-  box-shadow: 0 0 0 2px rgba(9, 105, 218, 0.18);
-}
-
 .tcFolderPickerBtn {
   display: flex;
   align-items: center;
@@ -2464,9 +2379,6 @@
     height: auto;
     overflow-y: visible;
     padding-right: 0;
-  }
-  .tcRoleEditorGrid {
-    grid-template-columns: 1fr;
   }
   .kanban {
     grid-template-columns: 1fr;

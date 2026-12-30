@@ -1,9 +1,10 @@
-import React from 'react'
+import React, { useEffect, useState } from 'react'
 import type { Team, TeamSnapshot } from '@magic-agents/dsh-team-craft/shared'
 import { useI18n } from '../i18n.js'
 import type { TeamCraftClientApi, TeamManagementSubTab } from '../types.js'
 import { MembersPage } from './MembersPage.js'
 import { RolesPage } from './RolesPage.js'
+import ui from '../management.module.css'
 import styles from '../styles.module.css'
 
 export interface TeamManagementPageProps {
@@ -30,6 +31,11 @@ export function TeamManagementPage({
   onRefresh,
 }: TeamManagementPageProps): React.ReactElement {
   const { t } = useI18n()
+  const [drawerOpen, setDrawerOpen] = useState(false)
+
+  useEffect(() => {
+    setDrawerOpen(false)
+  }, [subTab, snapshot?.team.id])
 
   if (!snapshot) {
     return (
@@ -44,6 +50,7 @@ export function TeamManagementPage({
     )
   }
 
+  const selectedTeam = teams.find(team => team.id === activeTeamId) ?? snapshot.team
   const runningCount = snapshot.members.filter(m => m.state === 'running' || m.state === 'waiting_approval').length
   const onlineCount = snapshot.members.filter(m => m.state !== 'archived').length
   const todayTokens =
@@ -51,17 +58,35 @@ export function TeamManagementPage({
   const totalTokens =
     snapshot.tokenUsage?.totalTokens ?? snapshot.members.reduce((acc, m) => acc + (m.totalTokens ?? m.todayTokens), 0)
 
+  const tabs = (
+    <nav className={ui.tabs} aria-label={t('tabManagement')}>
+      {(['roles', 'members'] as const).map(key => {
+        const title = t(key === 'roles' ? 'tabRoles' : 'tabMembers')
+        const count = snapshot[key].length
+        return (
+          <button key={key} type="button" aria-pressed={subTab === key} disabled={drawerOpen}
+            aria-label={title + ' (' + count + ')'} onClick={() => onSelectSubTab(key)}>
+            {title} <span>{count}</span>
+          </button>
+        )
+      })}
+    </nav>
+  )
+  const Page = subTab === 'roles' ? RolesPage : MembersPage
+
   return (
-    <div className={styles.shell}>
+    <div className={styles.shell + ' ' + ui.management}>
       <header className={styles.header}>
-        <div className={styles.headerGroup}>
+        <div className={`${styles.headerGroup} ${ui.project}`}>
           <label htmlFor="tc-mgmt-project-select" className={styles.muted}>
             {t('projectFilterLabel')}
           </label>
           <select
             id="tc-mgmt-project-select"
             className={styles.teamSelect}
-            value={activeTeamId || snapshot.team.id}
+            value={selectedTeam.id}
+            disabled={drawerOpen}
+            title={`${selectedTeam.name} (${selectedTeam.workspacePath})`}
             onChange={e => onSelectTeam(e.target.value)}
           >
             {teams.map(team => (
@@ -70,40 +95,25 @@ export function TeamManagementPage({
               </option>
             ))}
           </select>
-          <span className={styles.badge}>{t('badgeMembers', { count: onlineCount })}</span>
-          <span className={styles.badge}>
+        </div>
+        <div className={ui.stats}>
+          <span className={ui.stat}>{t('badgeMembers', { count: onlineCount })}</span>
+          <span className={ui.stat} data-running={runningCount > 0 ? 'true' : 'false'}>
             {t('badgeRunning', { running: runningCount, max: snapshot.settings.maxConcurrentRuns })}
           </span>
-          <span className={styles.badge}>{t('badgeTodayTokens', { tokens: todayTokens })}</span>
-          <span className={styles.badge}>{t('badgeTotalTokens', { tokens: totalTokens })}</span>
+          <span className={ui.stat}>{t('badgeTodayTokens', { tokens: todayTokens })}</span>
+          <span className={ui.stat}>{t('badgeTotalTokens', { tokens: totalTokens })}</span>
         </div>
       </header>
 
-      <nav className={styles.nav} aria-label={t('tabManagement')}>
-        <button
-          type="button"
-          className={`${styles.navBtn} ${subTab === 'roles' ? styles.navBtnActive : ''}`}
-          onClick={() => onSelectSubTab('roles')}
-        >
-          {t('tabRoles')} ({snapshot.roles.length})
-        </button>
-        <button
-          type="button"
-          className={`${styles.navBtn} ${subTab === 'members' ? styles.navBtnActive : ''}`}
-          onClick={() => onSelectSubTab('members')}
-        >
-          {t('tabMembers')} ({snapshot.members.length})
-        </button>
-      </nav>
-
-      <div className={styles.contentSplit}>
-        {subTab === 'roles' && (
-          <RolesPage snapshot={snapshot} api={api} onRefresh={() => onRefresh(snapshot.team.id)} />
-        )}
-        {subTab === 'members' && (
-          <MembersPage snapshot={snapshot} api={api} onRefresh={() => onRefresh(snapshot.team.id)} />
-        )}
-      </div>
+      <Page
+        key={snapshot.team.id}
+        tabs={tabs}
+        snapshot={snapshot}
+        api={api}
+        onRefresh={() => onRefresh(snapshot.team.id)}
+        onDrawerOpenChange={setDrawerOpen}
+      />
     </div>
   )
 }
