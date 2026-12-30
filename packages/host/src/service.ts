@@ -157,6 +157,14 @@ interface ActiveSessionState {
   deliveredProjectSpecHash: string
   /** SHA-256 (16-hex) digest of `.team-craft/WORKFLOW.md` + policy already loaded into this session ('' if unloaded). */
   deliveredWorkflowHash: string
+  /** ACP-only (`antigravity` / `qoder`): completed normal turns since last full session-prompt injection/refresh. */
+  turnsSincePromptRefresh: number
+  /** ACP-only: cumulative prompt + output + tool-summary chars since last full injection/refresh (works even when usage is omitted). */
+  charsSincePromptRefresh: number
+  /** ACP-only: last observed single-step `usage.inputTokens` tail watermark (not summed across tool steps). */
+  lastObservedContextTokens: number
+  /** ACP-only: set when single-step `inputTokens` drops precipitously (>45% from >=25K), forcing `[REFRESHED]` on next queue turn. */
+  pendingCompactionRefresh: boolean
   idleTimer?: ReturnType<typeof setTimeout>
 }
 
@@ -164,10 +172,19 @@ interface SessionPromptDigestState {
   readonly bindingKey: string
   readonly projectSpecHash: string
   readonly workflowHash: string
+  readonly turnsSinceRefresh?: number
+  readonly charsSinceRefresh?: number
+  readonly lastObservedContextTokens?: number
+  readonly pendingCompactionRefresh?: boolean
   readonly updatedAt: string
 }
 
 const SESSION_PROMPT_STATE_FILENAME = 'session-prompt-state.json'
+/** ACP runtimes (`antigravity` / `qoder`) prepend `stableInstructions` to turn 1 rather than a native system prompt. */
+const ACP_PROMPT_REFRESH_TURNS = 8
+const ACP_PROMPT_REFRESH_CHARS = 120_000
+const ACP_COMPACTION_MIN_PREV_TOKENS = 25_000
+const ACP_COMPACTION_DROP_RATIO = 0.55
 
 function serializeRuntimeBindingKey(
   runtime: RuntimeKind,
@@ -183,10 +200,33 @@ function serializeRuntimeBindingKey(
  * on BOTH fresh start and session resume (`dsh` persona prefix, `codex` `developerInstructions`,
  * `claude` `--append-system-prompt-file`).
  * By contrast, ACP runtimes (`antigravity`, `qoder`) prepend `stableInstructions` only on turn 1
- * and skip it on `session/resume`, so they rely on persisted prompt digests to detect offline edits.
+ * and skip it on `session/resume`, so they rely on persisted prompt digests and periodic/compaction
+ * refresh to keep `WORKFLOW.md` / `PROJECT.md` intact across long sessions.
  */
 function isNativeSystemPromptRuntime(runtime: RuntimeKind): boolean {
   return runtime === 'dsh' || runtime === 'codex' || runtime === 'claude'
+}
+
+function shouldTriggerAcpPromptRefresh(runtime: RuntimeKind, active: ActiveSessionState): boolean {
+  if (isNativeSystemPromptRuntime(runtime)) return false
+  return (
+    active.pendingCompactionRefresh ||
+    active.turnsSincePromptRefresh >= ACP_PROMPT_REFRESH_TURNS ||
+    active.charsSincePromptRefresh >= ACP_PROMPT_REFRESH_CHARS
+  )
+}
+
+function buildPromptDigestStateSnapshot(active: ActiveSessionState): SessionPromptDigestState {
+  return {
+    bindingKey: active.bindingKey,
+    projectSpecHash: active.deliveredProjectSpecHash,
+    workflowHash: active.deliveredWorkflowHash,
+    turnsSinceRefresh: active.turnsSincePromptRefresh,
+    charsSinceRefresh: active.charsSincePromptRefresh,
+    lastObservedContextTokens: active.lastObservedContextTokens,
+    pendingCompactionRefresh: active.pendingCompactionRefresh,
+    updatedAt: new Date().toISOString(),
+  }
 }
 
 const DEFAULT_MEMBER_MEMORY_TEMPLATE =
@@ -5097,7 +5137,10 @@ export class TeamCraftEngine {
     if (!active || !member.activeRunId) return
     const team = this.requireTeam(teamId)
     const role = await this.resolveRoleForMember(team, member)
-    const builtPrompt = await this.buildPromptForBatch(team, member, role, batch, active)
+    // P0 mid-turn steers still honor real Hash `[UPDATED]` edits, but never inject routine `[REFRESHED]` reminders.
+    const builtPrompt = await this.buildPromptForBatch(team, member, role, batch, active, undefined, undefined, undefined, {
+      allowPeriodicRefresh: false,
+    })
     const receipt = await active.adapter.deliver(
       active.session,
       {
@@ -5115,17 +5158,17 @@ export class TeamCraftEngine {
     if (receipt.accepted) {
       active.deliveredProjectSpecHash = builtPrompt.nextProjectSpecHash
       active.deliveredWorkflowHash = builtPrompt.nextWorkflowHash
+      if (builtPrompt.didRefreshAll) {
+        active.turnsSincePromptRefresh = 0
+        active.charsSincePromptRefresh = 0
+        active.pendingCompactionRefresh = false
+      }
       active.bindingKey = serializeRuntimeBindingKey(
         member.runtime,
         active.adapter.snapshot(active.session).binding ?? active.session.binding,
         active.session.id,
       )
-      await this.writeSessionPromptDigestState(teamId, member.id, {
-        bindingKey: active.bindingKey,
-        projectSpecHash: active.deliveredProjectSpecHash,
-        workflowHash: active.deliveredWorkflowHash,
-        updatedAt: new Date().toISOString(),
-      })
+      await this.writeSessionPromptDigestState(teamId, member.id, buildPromptDigestStateSnapshot(active))
       await this.markDeliveriesState(teamId, batch, 'delivered')
       this.emitChange(teamId, ['members'])
     }
@@ -5245,17 +5288,17 @@ export class TeamCraftEngine {
       active.needsHandover = false
       active.deliveredProjectSpecHash = builtPrompt.nextProjectSpecHash
       active.deliveredWorkflowHash = builtPrompt.nextWorkflowHash
+      if (builtPrompt.didRefreshAll) {
+        active.turnsSincePromptRefresh = 0
+        active.charsSincePromptRefresh = 0
+        active.pendingCompactionRefresh = false
+      }
       active.bindingKey = serializeRuntimeBindingKey(
         member.runtime,
         active.adapter.snapshot(active.session).binding ?? active.session.binding,
         active.session.id,
       )
-      await this.writeSessionPromptDigestState(teamId, memberId, {
-        bindingKey: active.bindingKey,
-        projectSpecHash: active.deliveredProjectSpecHash,
-        workflowHash: active.deliveredWorkflowHash,
-        updatedAt: new Date().toISOString(),
-      })
+      await this.writeSessionPromptDigestState(teamId, memberId, buildPromptDigestStateSnapshot(active))
       if (blackboardPull.maxSeq > blackboardPull.prevCursor) {
         this.store.setMemberBlackboardCursor(teamId, memberId, blackboardPull.maxSeq)
       }
@@ -5263,6 +5306,25 @@ export class TeamCraftEngine {
       await this.markDeliveriesState(teamId, batch, 'delivered')
       const outcome = await outcomePromise
       if (this.disposed) return
+
+      // ACP-only (`antigravity` / `qoder`) anti-decay tracking: track completed turns, character volume,
+      // and single-step context token drops to detect compaction and trigger `[REFRESHED]` on next turn.
+      if (!isNativeSystemPromptRuntime(member.runtime)) {
+        active.turnsSincePromptRefresh += 1
+        active.charsSincePromptRefresh +=
+          builtPrompt.prompt.length + outcome.finalOutput.length + outcome.toolSummaryChars
+        if (outcome.tailContextTokens > 0) {
+          const prevWatermark = Math.max(active.lastObservedContextTokens, outcome.peakContextTokens)
+          if (
+            prevWatermark >= ACP_COMPACTION_MIN_PREV_TOKENS &&
+            outcome.tailContextTokens < prevWatermark * ACP_COMPACTION_DROP_RATIO
+          ) {
+            active.pendingCompactionRefresh = true
+          }
+          active.lastObservedContextTokens = outcome.tailContextTokens
+        }
+        await this.writeSessionPromptDigestState(teamId, memberId, buildPromptDigestStateSnapshot(active))
+      }
 
       const claimed = this.activeRunClaimedDeliveries.get(memberId) ?? []
       if (claimed.length > 0) {
@@ -5574,15 +5636,23 @@ export class TeamCraftEngine {
     const bindingKey = serializeRuntimeBindingKey(activeMember.runtime, session.binding, session.id)
     let deliveredProjectSpecHash = promptDocs.projectSpecHash
     let deliveredWorkflowHash = promptDocs.workflowHash
+    let turnsSincePromptRefresh = 0
+    let charsSincePromptRefresh = 0
+    let lastObservedContextTokens = 0
+    let pendingCompactionRefresh = false
 
     if (origin === 'resumed' && !isNativeSystemPromptRuntime(activeMember.runtime)) {
       // ACP runtimes (Antigravity / Qoder) skip `stableInstructions` when resuming an existing session.
-      // Rehydrate the last delivered hashes for this binding so any offline edits to PROJECT.md or
-      // WORKFLOW.md are hot-injected on the very next turn.
+      // Rehydrate the last delivered hashes and anti-decay counters for this binding so offline edits
+      // or accumulated turn/compaction pressure trigger seamlessly on the very next turn.
       const persisted = await this.readSessionPromptDigestState(team.id, activeMember.id)
       if (persisted && persisted.bindingKey === bindingKey) {
         deliveredProjectSpecHash = persisted.projectSpecHash
         deliveredWorkflowHash = persisted.workflowHash
+        turnsSincePromptRefresh = Math.max(0, Math.floor(persisted.turnsSinceRefresh ?? 0))
+        charsSincePromptRefresh = Math.max(0, Math.floor(persisted.charsSinceRefresh ?? 0))
+        lastObservedContextTokens = Math.max(0, Math.floor(persisted.lastObservedContextTokens ?? 0))
+        pendingCompactionRefresh = Boolean(persisted.pendingCompactionRefresh)
       } else {
         deliveredProjectSpecHash = ''
         deliveredWorkflowHash = ''
@@ -5597,6 +5667,10 @@ export class TeamCraftEngine {
       bindingKey,
       deliveredProjectSpecHash,
       deliveredWorkflowHash,
+      turnsSincePromptRefresh,
+      charsSincePromptRefresh,
+      lastObservedContextTokens,
+      pendingCompactionRefresh,
     }
     this.activeSessions.set(member.id, active)
     return active
@@ -5612,11 +5686,17 @@ export class TeamCraftEngine {
     status: 'completed' | 'failed' | 'cancelled'
     finalOutput: string
     usage: { inputTokens: number; outputTokens: number }
+    tailContextTokens: number
+    peakContextTokens: number
+    toolSummaryChars: number
     error?: RuntimeEvent & { type: 'error' } extends { error: infer E } ? E : never
   }> {
     let finalOutput = ''
     let inputTokens = 0
     let outputTokens = 0
+    let tailContextTokens = 0
+    let peakContextTokens = 0
+    let toolSummaryChars = 0
 
     const eventStream = active.adapter.events(active.session)
     if (!eventStream || typeof eventStream[Symbol.asyncIterator] !== 'function') {
@@ -5624,18 +5704,16 @@ export class TeamCraftEngine {
         status: 'cancelled',
         finalOutput,
         usage: { inputTokens, outputTokens },
+        tailContextTokens,
+        peakContextTokens,
+        toolSummaryChars,
       }
     }
 
     for await (const ev of eventStream) {
       if (ev.type === 'binding') {
         active.bindingKey = serializeRuntimeBindingKey(active.session.runtime, ev.runtimeRef, active.session.id)
-        await this.writeSessionPromptDigestState(teamId, memberId, {
-          bindingKey: active.bindingKey,
-          projectSpecHash: active.deliveredProjectSpecHash,
-          workflowHash: active.deliveredWorkflowHash,
-          updatedAt: new Date().toISOString(),
-        })
+        await this.writeSessionPromptDigestState(teamId, memberId, buildPromptDigestStateSnapshot(active))
         await this.enqueueWrite(() => {
           this.store.commitOp({
             teamId,
@@ -5646,9 +5724,17 @@ export class TeamCraftEngine {
           })
         })
       } else if (ev.type === 'usage') {
-        inputTokens += ev.inputTokens ?? 0
+        const stepIn = ev.inputTokens ?? 0
+        inputTokens += stepIn
         outputTokens += ev.outputTokens ?? 0
+        if (stepIn > 0) {
+          tailContextTokens = stepIn
+          if (stepIn > peakContextTokens) {
+            peakContextTokens = stepIn
+          }
+        }
       } else if (ev.type === 'tool.call') {
+        toolSummaryChars += (ev.inputDigest?.length ?? 0) + (ev.summary?.length ?? 0)
         this.conflictTracker.recordToolCall(runId, {
           callId: ev.id,
           name: ev.name,
@@ -5663,6 +5749,7 @@ export class TeamCraftEngine {
           payload: { id: ev.id, name: ev.name, inputDigest: ev.inputDigest, summary: ev.summary },
         })
       } else if (ev.type === 'tool.result') {
+        toolSummaryChars += ev.summary?.length ?? 0
         this.conflictTracker.recordToolResult(runId, {
           callId: ev.id,
           ok: ev.ok,
@@ -5737,7 +5824,14 @@ export class TeamCraftEngine {
           kind: 'message.final',
           payload: { length: ev.text.length },
         })
-        return { status: 'completed', finalOutput, usage: { inputTokens, outputTokens } }
+        return {
+          status: 'completed',
+          finalOutput,
+          usage: { inputTokens, outputTokens },
+          tailContextTokens,
+          peakContextTokens,
+          toolSummaryChars,
+        }
       } else if (ev.type === 'error') {
         this.store.appendRunEvent({
           runId,
@@ -5750,12 +5844,22 @@ export class TeamCraftEngine {
           status: ev.error.category === 'cancelled' ? 'cancelled' : 'failed',
           finalOutput,
           usage: { inputTokens, outputTokens },
+          tailContextTokens,
+          peakContextTokens,
+          toolSummaryChars,
           error: ev.error,
         }
       }
     }
 
-    return { status: 'completed', finalOutput, usage: { inputTokens, outputTokens } }
+    return {
+      status: 'completed',
+      finalOutput,
+      usage: { inputTokens, outputTokens },
+      tailContextTokens,
+      peakContextTokens,
+      toolSummaryChars,
+    }
   }
 
   async disposeMemberSession(memberId: string): Promise<void> {
@@ -6196,6 +6300,18 @@ export class TeamCraftEngine {
           bindingKey: parsed.bindingKey,
           projectSpecHash: parsed.projectSpecHash,
           workflowHash: parsed.workflowHash,
+          ...(typeof parsed.turnsSinceRefresh === 'number' && Number.isFinite(parsed.turnsSinceRefresh)
+            ? { turnsSinceRefresh: parsed.turnsSinceRefresh }
+            : {}),
+          ...(typeof parsed.charsSinceRefresh === 'number' && Number.isFinite(parsed.charsSinceRefresh)
+            ? { charsSinceRefresh: parsed.charsSinceRefresh }
+            : {}),
+          ...(typeof parsed.lastObservedContextTokens === 'number' && Number.isFinite(parsed.lastObservedContextTokens)
+            ? { lastObservedContextTokens: parsed.lastObservedContextTokens }
+            : {}),
+          ...(typeof parsed.pendingCompactionRefresh === 'boolean'
+            ? { pendingCompactionRefresh: parsed.pendingCompactionRefresh }
+            : {}),
           updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : '',
         }
       }
@@ -6254,10 +6370,12 @@ export class TeamCraftEngine {
     handoverSection?: string,
     queuedNextSection?: string,
     blackboardSection?: string,
+    options?: { readonly allowPeriodicRefresh?: boolean },
   ): Promise<{
     readonly prompt: string
     readonly nextProjectSpecHash: string
     readonly nextWorkflowHash: string
+    readonly didRefreshAll: boolean
   }> {
     const wantedIds = new Set(batch.flatMap(b => b.messageIds))
     const allMsgs = this.store.listMessages(team.id, undefined, 500)
@@ -6267,20 +6385,32 @@ export class TeamCraftEngine {
     const workspaceIsGitRepo = await this.resolveWorkspaceIsGitRepo(team, settings)
     const promptDocs = await this.resolveTeamPromptDocuments(team, settings, workspaceIsGitRepo)
 
-    // Hash-based delta hot-update: PROJECT.md & WORKFLOW.md are sunk into session-level `stableInstructions`.
-    // Only send full content dynamically when their hash changed since last delivery to this session;
-    // otherwise include a lightweight 1-line reference pointer.
+    // Hash-based delta hot-update + ACP-only (`antigravity` / `qoder`) periodic/post-compaction refresh:
+    // Native system-prompt runtimes (`dsh` / `codex` / `claude`) keep WORKFLOW.md & PROJECT.md permanently
+    // in system/developer instructions and only inject dynamically on hash change (`[UPDATED]`).
+    // ACP runtimes additionally refresh (`[REFRESHED]`) after 8 turns, 120K chars, or detected compaction.
+    const periodicRefresh =
+      (options?.allowPeriodicRefresh ?? true) && shouldTriggerAcpPromptRefresh(member.runtime, active)
+
     const projectSpecChanged = promptDocs.projectSpecHash !== active.deliveredProjectSpecHash
+    const projectSpecRefreshed = !projectSpecChanged && periodicRefresh && Boolean(promptDocs.projectSpecSection)
     const dynamicProjectSpecSection = projectSpecChanged
       ? (promptDocs.projectSpecSection ?? '(cleared — .team-craft/PROJECT.md is now empty)')
-      : promptDocs.projectSpecSection
-        ? `[in session instructions | .team-craft/PROJECT.md | hash=${promptDocs.projectSpecHash.slice(0, 8)} — unchanged; call tc_context or read .team-craft/PROJECT.md if needed]`
-        : undefined
+      : projectSpecRefreshed
+        ? promptDocs.projectSpecSection
+        : promptDocs.projectSpecSection
+          ? `[in session instructions | .team-craft/PROJECT.md | hash=${promptDocs.projectSpecHash.slice(0, 8)} — unchanged; call tc_context or read .team-craft/PROJECT.md if needed]`
+          : undefined
 
     const workflowChanged = promptDocs.workflowHash !== active.deliveredWorkflowHash
-    const dynamicWorkflowSection = workflowChanged
-      ? promptDocs.workflowSection
-      : `[in session instructions | template=${settings.workflowTemplate} | humanGate=${settings.humanGateMode} | hash=${promptDocs.workflowHash.slice(0, 8)} — unchanged; call tc_context or read .team-craft/WORKFLOW.md if needed]`
+    const workflowRefreshed = !workflowChanged && periodicRefresh
+    const dynamicWorkflowSection =
+      workflowChanged || workflowRefreshed
+        ? promptDocs.workflowSection
+        : `[in session instructions | template=${settings.workflowTemplate} | humanGate=${settings.humanGateMode} | hash=${promptDocs.workflowHash.slice(0, 8)} — unchanged; call tc_context or read .team-craft/WORKFLOW.md if needed]`
+
+    const didRefreshAll =
+      periodicRefresh || (workflowChanged && (projectSpecChanged || !promptDocs.projectSpecSection))
 
     const teammates = await this.buildTeammateRoster(team, { excludeMemberId: member.id, workspaceIsGitRepo })
     const authorNames = this.buildAuthorNameMap(team.id)
@@ -6303,8 +6433,10 @@ export class TeamCraftEngine {
       isGitRepo: workspaceIsGitRepo,
       ...(dynamicProjectSpecSection ? { projectSpecSection: dynamicProjectSpecSection } : {}),
       ...(projectSpecChanged ? { projectSpecUpdated: true } : {}),
+      ...(projectSpecRefreshed ? { projectSpecRefreshed: true } : {}),
       workflowSection: dynamicWorkflowSection,
       ...(workflowChanged ? { workflowUpdated: true } : {}),
+      ...(workflowRefreshed ? { workflowRefreshed: true } : {}),
       ...(handoverSection ? { handoverSection } : {}),
       ...(blackboardSection ? { blackboardSection } : {}),
       ...(queuedNextSection ? { queuedNextSection } : {}),
@@ -6318,6 +6450,7 @@ export class TeamCraftEngine {
       prompt,
       nextProjectSpecHash: promptDocs.projectSpecHash,
       nextWorkflowHash: promptDocs.workflowHash,
+      didRefreshAll,
     }
   }
 

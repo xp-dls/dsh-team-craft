@@ -5507,4 +5507,135 @@ New Models
       await engine.stop()
     }
   })
+
+  it('ACP-only Scheme 2 refreshes WORKFLOW.md & PROJECT.md on turn limit (across resume), single-step compaction drop (no multi-tool sum false positive), and char volume while leaving native system-prompt runtimes untouched', async () => {
+    const dataDir = await makeTempDir('tc-acp-refresh-data-')
+    const wsDir = await makeTempDir('tc-acp-refresh-ws-')
+    await writeFile(join(wsDir, 'README.md'), '# ACP Refresh Test\n', 'utf8')
+
+    const agyPrompts: string[] = []
+    const codexPrompts: string[] = []
+    let nextAgyBehavior: {
+      usageSteps?: readonly number[]
+      outputText?: string
+    } = {}
+    let nextCodexUsageSteps: readonly number[] = []
+
+    const fakeAgy = new FakeRuntimeAdapter('antigravity', async (_session, batch, queue) => {
+      agyPrompts.push(batch.prompt)
+      const cfg = nextAgyBehavior
+      nextAgyBehavior = {}
+      for (const stepTokens of cfg.usageSteps ?? []) {
+        queue.push({ type: 'usage', inputTokens: stepTokens, outputTokens: 200 })
+      }
+      queue.push({ type: 'message.final', text: cfg.outputText ?? 'Agy ok.' })
+    })
+    const fakeCodex = new FakeRuntimeAdapter('codex', async (_session, batch, queue) => {
+      codexPrompts.push(batch.prompt)
+      const steps = nextCodexUsageSteps
+      nextCodexUsageSteps = []
+      for (const stepTokens of steps) {
+        queue.push({ type: 'usage', inputTokens: stepTokens, outputTokens: 200 })
+      }
+      queue.push({ type: 'message.final', text: 'Codex ok.' })
+    })
+
+    const engine = new TeamCraftEngine({
+      dataDir,
+      bundledRolesDir: resolve(import.meta.dirname, '..', 'roles'),
+      bridgeScriptPath: resolve(import.meta.dirname, '..', 'packages/bridge/src/cli.ts'),
+      adapters: { antigravity: fakeAgy, codex: fakeCodex },
+    })
+
+    const waitRuns = async (teamId: string, memberId: string, expected: number) => {
+      for (let i = 0; i < 80; i++) {
+        const done = engine.store.listRuns(teamId, memberId).filter(r => r.status === 'completed').length
+        if (done >= expected) return
+        await new Promise(r => setTimeout(r, 20))
+      }
+      throw new Error(`Timed out waiting for ${expected} runs on ${memberId}`)
+    }
+
+    await engine.start()
+    try {
+      const team = await engine.initTeam({
+        workspaceId: 'ws-acp-refresh',
+        name: 'ACP Refresh Team',
+        workspacePath: wsDir,
+        workflowTemplate: 'triad-contract',
+      })
+      await engine.saveProjectSpec(team.id, '# Project Specification: ACP Refresh\n- Keep modules decoupled.\n')
+
+      const agy = await engine.addMember({ teamId: team.id, roleId: 'triad-builder', runtime: 'antigravity', handle: 'agy-r' })
+      const codex = await engine.addMember({ teamId: team.id, roleId: 'triad-builder', runtime: 'codex', handle: 'codex-r' })
+
+      // 1. ACP runs 8 turns (with dispose -> resume after turn 5 to prove persisted turn count carries over).
+      //    Turns 1..8 stay compact; Turn 9 hits ACP_PROMPT_REFRESH_TURNS (8) and triggers [REFRESHED].
+      for (let turn = 1; turn <= 8; turn++) {
+        await engine.postHumanMessage({ teamId: team.id, body: `@agy-r turn ${turn}` })
+        await waitRuns(team.id, agy.id, turn)
+        expect(agyPrompts[turn - 1]).not.toContain('Workflow [REFRESHED]:')
+        expect(agyPrompts[turn - 1]).not.toContain('ProjectSpec [REFRESHED]:')
+        if (turn === 5) {
+          await engine.disposeMemberSession(agy.id)
+        }
+      }
+
+      // Turn 9: automatically refreshes both WORKFLOW.md & PROJECT.md with [REFRESHED]
+      await engine.postHumanMessage({ teamId: team.id, body: '@agy-r turn 9 should refresh' })
+      await waitRuns(team.id, agy.id, 9)
+      expect(agyPrompts[8]).toContain('Workflow [REFRESHED]:')
+      expect(agyPrompts[8]).toContain('Triad Contract Collaboration Playbook')
+      expect(agyPrompts[8]).toContain('ProjectSpec [REFRESHED]:')
+      expect(agyPrompts[8]).toContain('Keep modules decoupled.')
+      expect(agyPrompts[8]).not.toContain('Workflow [UPDATED]:')
+
+      // 2. Turn 10: collapses back to compact; emit 4 multi-tool steps (18K, 22K, 26K, 30K => sum 96K, tail 30K).
+      nextAgyBehavior = { usageSteps: [18_000, 22_000, 26_000, 30_000] }
+      await engine.postHumanMessage({ teamId: team.id, body: '@agy-r turn 10 multi-tool' })
+      await waitRuns(team.id, agy.id, 10)
+      expect(agyPrompts[9]).not.toContain('Workflow [REFRESHED]:')
+
+      // Turn 11: 1 step with 31K (< sum 96K, > tail 30K) -> must NOT false-trigger compaction!
+      nextAgyBehavior = { usageSteps: [31_000] }
+      await engine.postHumanMessage({ teamId: team.id, body: '@agy-r turn 11 single step 31k' })
+      await waitRuns(team.id, agy.id, 11)
+      expect(agyPrompts[10]).not.toContain('Workflow [REFRESHED]:')
+
+      // Turn 12: prompt still compact; during run single-step inputTokens plunges from 31K -> 12K (compaction!)
+      nextAgyBehavior = { usageSteps: [12_000] }
+      await engine.postHumanMessage({ teamId: team.id, body: '@agy-r turn 12 compaction happens' })
+      await waitRuns(team.id, agy.id, 12)
+      expect(agyPrompts[11]).not.toContain('Workflow [REFRESHED]:')
+
+      // Turn 13: immediately triggers [REFRESHED] due to compaction drop!
+      await engine.postHumanMessage({ teamId: team.id, body: '@agy-r turn 13 post-compaction refresh' })
+      await waitRuns(team.id, agy.id, 13)
+      expect(agyPrompts[12]).toContain('Workflow [REFRESHED]:')
+      expect(agyPrompts[12]).toContain('ProjectSpec [REFRESHED]:')
+
+      // 3. Char-volume fallback (zero usage events): Turn 14 emits 125K chars -> Turn 15 triggers [REFRESHED]
+      nextAgyBehavior = { outputText: 'x'.repeat(125_000) }
+      await engine.postHumanMessage({ teamId: team.id, body: '@agy-r turn 14 huge output no usage' })
+      await waitRuns(team.id, agy.id, 14)
+      expect(agyPrompts[13]).not.toContain('Workflow [REFRESHED]:')
+
+      await engine.postHumanMessage({ teamId: team.id, body: '@agy-r turn 15 post-volume refresh' })
+      await waitRuns(team.id, agy.id, 15)
+      expect(agyPrompts[14]).toContain('Workflow [REFRESHED]:')
+      expect(agyPrompts[14]).toContain('ProjectSpec [REFRESHED]:')
+
+      // 4. Native system-prompt runtime (Codex) NEVER triggers [REFRESHED] even after 10 turns + token plunge
+      for (let turn = 1; turn <= 10; turn++) {
+        if (turn === 2) nextCodexUsageSteps = [40_000]
+        if (turn === 3) nextCodexUsageSteps = [10_000]
+        await engine.postHumanMessage({ teamId: team.id, body: `@codex-r turn ${turn}` })
+        await waitRuns(team.id, codex.id, turn)
+        expect(codexPrompts[turn - 1]).not.toContain('Workflow [REFRESHED]:')
+        expect(codexPrompts[turn - 1]).not.toContain('ProjectSpec [REFRESHED]:')
+      }
+    } finally {
+      await engine.stop()
+    }
+  })
 })

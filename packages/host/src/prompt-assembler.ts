@@ -183,9 +183,13 @@ export interface DynamicDeliveryPromptInput {
   readonly projectSpecSection?: string
   /** When true, marks `ProjectSpec` as `[UPDATED]` to signal a mid-session hot-update over session-level instructions. */
   readonly projectSpecUpdated?: boolean
+  /** When true (and not updated), marks `ProjectSpec` as `[REFRESHED]` for ACP periodic/post-compaction re-injection. */
+  readonly projectSpecRefreshed?: boolean
   readonly workflowSection?: string
   /** When true, marks `Workflow` as `[UPDATED]` to signal a mid-session hot-update over session-level instructions. */
   readonly workflowUpdated?: boolean
+  /** When true (and not updated), marks `Workflow` as `[REFRESHED]` for ACP periodic/post-compaction re-injection. */
+  readonly workflowRefreshed?: boolean
   readonly handoverSection?: string
   readonly blackboardSection?: string
   readonly queuedNextSection?: string
@@ -262,11 +266,31 @@ export function buildDynamicDeliveryPrompt(input: DynamicDeliveryPromptInput): s
         })
 
   const projectSpecBlock = input.projectSpecSection
-    ? [input.projectSpecUpdated ? 'ProjectSpec [UPDATED]:' : 'ProjectSpec:', input.projectSpecSection]
+    ? [
+        input.projectSpecUpdated
+          ? 'ProjectSpec [UPDATED]:'
+          : input.projectSpecRefreshed
+            ? 'ProjectSpec [REFRESHED]:'
+            : 'ProjectSpec:',
+        ...(input.projectSpecRefreshed && !input.projectSpecUpdated
+          ? ['(Periodic/post-compaction reminder — continue following these rules strictly.)']
+          : []),
+        input.projectSpecSection,
+      ]
     : []
 
   const workflowBlock = input.workflowSection
-    ? [input.workflowUpdated ? 'Workflow [UPDATED]:' : 'Workflow:', input.workflowSection]
+    ? [
+        input.workflowUpdated
+          ? 'Workflow [UPDATED]:'
+          : input.workflowRefreshed
+            ? 'Workflow [REFRESHED]:'
+            : 'Workflow:',
+        ...(input.workflowRefreshed && !input.workflowUpdated
+          ? ['(Periodic/post-compaction reminder — continue following these rules strictly.)']
+          : []),
+        input.workflowSection,
+      ]
     : []
 
   const handoverBlock = input.handoverSection

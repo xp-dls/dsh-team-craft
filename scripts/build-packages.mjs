@@ -38,4 +38,11 @@ for (const [srcRel, dstRel] of mappings) {
 }
 
 await rm(join(root, 'dist'), { recursive: true, force: true })
+
+// Copy brand plugin icon into built package output so npm tarball never depends on docs/.
+await mkdir(join(root, 'packages/client/lib'), { recursive: true })
+await cp(join(root, 'docs/brand/team-craft-sailboat.svg'), join(root, 'packages/client/lib/icon.svg'), {
+  force: true,
+})
+
 console.log('Built TypeScript packages into packages/*/lib.')
