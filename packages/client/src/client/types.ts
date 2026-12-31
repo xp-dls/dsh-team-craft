@@ -10,7 +10,9 @@ import type {
   MemberScope,
   Message,
   PermissionDecision,
+  RolePackSkillSaveItem,
   RoleScope,
+  RoleSkillFileContent,
   RunEvent,
   RuntimeKind,
   RuntimeModelsSnapshot,
@@ -128,10 +130,17 @@ export interface TeamCraftClientApi {
     roleYamlText: string
     charterText: string
     mcpJsonText: string
-    skills?: readonly { readonly name: string; readonly content: string }[]
+    skills?: readonly RolePackSkillSaveItem[]
     replaceSkills?: boolean
     mode?: 'create' | 'edit'
   }): Promise<LoadedRolePack>
+  readRoleSkillFile?(req: {
+    teamId: string
+    roleId: string
+    scope: RoleScope
+    skillDirName: string
+    relativePath: string
+  }): Promise<RoleSkillFileContent>
   setRoleArchived(req: { teamId: string; roleId: string; scope: RoleScope; archived: boolean }): Promise<LoadedRolePack>
   deleteRolePack(req: { teamId: string; roleId: string; scope: RoleScope }): Promise<void>
   previewRolePack(teamId: string, roleId: string, scope: RoleScope): Promise<MaterializationPreview>

@@ -104,6 +104,42 @@ export const DSH_SKILL_TOOLS = Object.freeze(['skill'] as const)
 
 export const RESERVED_MCP_TEAM_NAME = 'team'
 
+export const SKILL_ASSET_MAX_FILE_BYTES = 5 * 1024 * 1024
+export const SKILL_ASSET_MAX_TOTAL_BYTES = 20 * 1024 * 1024
+export const SKILL_ASSET_MAX_FILES_PER_SKILL = 100
+export const SKILL_ASSET_MAX_INLINE_EDIT_BYTES = 256 * 1024
+export const SKILL_ASSET_IGNORED_SEGMENTS = Object.freeze([
+  '.git',
+  'node_modules',
+  '__pycache__',
+  '.ds_store',
+  'thumbs.db',
+  '.svn',
+  '.hg',
+] as const)
+
+const SKILL_ASSET_TEXT_EXTS = new Set([
+  'md', 'markdown', 'txt', 'py', 'ts', 'tsx', 'js', 'jsx', 'mjs', 'cjs',
+  'sh', 'bash', 'zsh', 'ps1', 'bat', 'cmd', 'json', 'jsonc', 'yaml', 'yml',
+  'toml', 'ini', 'cfg', 'conf', 'env', 'xml', 'html', 'htm', 'css', 'scss',
+  'less', 'svg', 'sql', 'csv', 'tsv', 'r', 'rb', 'go', 'rs', 'java', 'kt',
+  'c', 'h', 'cpp', 'hpp', 'cs', 'php', 'lua', 'pl', 'graphql', 'gql', 'proto',
+  'vue', 'svelte', 'dockerfile', 'makefile',
+])
+
+const SKILL_ASSET_TEXT_BASENAMES = new Set([
+  'dockerfile', 'makefile', 'readme', 'license', 'changelog', '.gitignore', '.editorconfig',
+])
+
+export function isSkillAssetTextPath(relativePath: string): boolean {
+  const base = relativePath.split('/').pop()?.toLowerCase() ?? ''
+  if (!base) return false
+  if (SKILL_ASSET_TEXT_BASENAMES.has(base)) return true
+  const dot = base.lastIndexOf('.')
+  if (dot <= 0 || dot === base.length - 1) return false
+  return SKILL_ASSET_TEXT_EXTS.has(base.slice(dot + 1))
+}
+
 export const MANAGED_EXCLUDE_START = '# team-craft managed start'
 export const MANAGED_EXCLUDE_END = '# team-craft managed end'
 

@@ -245,6 +245,7 @@ function registerUi(ctx: ClientContext): void {
     reviewTask: req => callRemote('reviewTask', req),
     mergeTaskToMain: req => callRemote('mergeTaskToMain', req),
     saveRolePack: req => callRemote('saveRolePack', req),
+    readRoleSkillFile: req => callRemote('readRoleSkillFile', req),
     setRoleArchived: req => callRemote('setRoleArchived', req),
     deleteRolePack: async req => {
       await callRemote('deleteRolePack', req)

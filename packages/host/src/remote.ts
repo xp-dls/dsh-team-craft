@@ -74,6 +74,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo(
       'teamCraft/mergeTaskToMain': directMethod('mergeTaskToMain', 'Safely merge a task commit/branch into the project main branch.', true),
       'teamCraft/ensureProjectSession': directMethod('ensureProjectSession', 'Ensure a lightweight DSH anchor session bound to the project working directory.', true),
       'teamCraft/saveRolePack': directMethod('saveRolePack', 'Create or update a global or project RolePack.', true),
+      'teamCraft/readRoleSkillFile': directMethod('readRoleSkillFile', 'Read an editable text asset file inside a RolePack skill directory.', true),
       'teamCraft/setRoleArchived': directMethod('setRoleArchived', 'Archive or restore an unassociated RolePack.', true),
       'teamCraft/deleteRolePack': directMethod('deleteRolePack', 'Delete an unassociated RolePack.', true),
       'teamCraft/previewRolePack': directMethod('previewRolePack', 'Preview 3-runtime materialization for a RolePack.', true),

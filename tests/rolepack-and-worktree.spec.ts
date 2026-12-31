@@ -288,4 +288,121 @@ describe('WorktreeManager anti-pollution via .git/info/exclude', () => {
     expect(migratedWt.branch).toBe(legacyWt.branch)
     expect(await manager.listBusinessDirtyFiles(repo)).toEqual([])
   })
+
+  it('saves, discovers, reads, renames, and deletes multi-file skill assets safely', async () => {
+    const globalRoot = await makeTempDir('tc-skill-global-')
+    const workspace = await makeTempDir('tc-skill-ws-')
+    const store = new RolePackStore(globalRoot)
+
+    const roleYaml = `apiVersion: team-craft/v1
+kind: Role
+id: asset-role
+name: Asset Role
+description: Role with multi-file skills
+charter: ./AGENTS.md
+runtime:
+  default: dsh
+  allowed: [dsh]
+capabilities:
+  fs: read
+  shell: readonly
+  network: false
+  mcp: [team]
+skills:
+  roots: [./skills]
+  inheritWorkspaceSkills: true
+workspace:
+  mode: worktree
+  branchPrefix: tc/
+  cleanup: keep
+budget:
+  maxTurnsPerRun: 12
+  maxTokensPerDay: 1000000
+`
+    const binPayload = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0x01]).toString('base64')
+    const created = await store.saveRolePack({
+      roleId: 'asset-role',
+      scope: 'project',
+      workspacePath: workspace,
+      roleYamlText: roleYaml,
+      charterText: '# Charter\n',
+      mcpJsonText: '{"mcpServers":{}}',
+      mode: 'create',
+      replaceSkills: true,
+      skills: [
+        {
+          name: 'toolkit',
+          content: '---\nname: toolkit\ndescription: Multi-file toolkit\n---\n# Toolkit\n',
+          upsertFiles: [
+            { relativePath: 'scripts/run.py', encoding: 'utf8', content: 'print("v1")\n' },
+            { relativePath: 'assets/logo.png', encoding: 'base64', content: binPayload },
+          ],
+        },
+      ],
+    })
+
+    const skill = created.skills.find(s => s.name === 'toolkit')!
+    expect(skill.files).toEqual([
+      { relativePath: 'assets/logo.png', sizeBytes: 6, isText: false },
+      { relativePath: 'scripts/run.py', sizeBytes: 12, isText: true },
+    ])
+
+    // On-demand read works for text script, rejects binary and traversal
+    const readPy = await store.readRoleSkillFile({
+      roleId: 'asset-role',
+      scope: 'project',
+      workspacePath: workspace,
+      skillDirName: 'toolkit',
+      relativePath: 'scripts/run.py',
+    })
+    expect(readPy.content).toBe('print("v1")\n')
+    await expect(
+      store.readRoleSkillFile({
+        roleId: 'asset-role',
+        scope: 'project',
+        workspacePath: workspace,
+        skillDirName: 'toolkit',
+        relativePath: 'assets/logo.png',
+      }),
+    ).rejects.toThrow(/binary/i)
+    await expect(
+      store.readRoleSkillFile({
+        roleId: 'asset-role',
+        scope: 'project',
+        workspacePath: workspace,
+        skillDirName: 'toolkit',
+        relativePath: '../role.yaml',
+      }),
+    ).rejects.toThrow(/Invalid/)
+
+    // Rename toolkit -> toolkit-v2 while preserving logo.png, editing run.py, adding guide.md, and deleting logo.png
+    const updated = await store.saveRolePack({
+      roleId: 'asset-role',
+      scope: 'project',
+      workspacePath: workspace,
+      roleYamlText: roleYaml,
+      charterText: '# Charter\n',
+      mcpJsonText: '{"mcpServers":{}}',
+      mode: 'edit',
+      replaceSkills: true,
+      skills: [
+        {
+          name: 'toolkit-v2',
+          sourceName: 'toolkit',
+          content: '---\nname: toolkit-v2\ndescription: Renamed toolkit\n---\n# Toolkit v2\n',
+          upsertFiles: [
+            { relativePath: 'scripts/run.py', encoding: 'utf8', content: 'print("v2")\n' },
+            { relativePath: 'references/guide.md', encoding: 'utf8', content: '# Guide\n' },
+          ],
+          deleteFiles: ['assets/logo.png'],
+        },
+      ],
+    })
+
+    expect(updated.packHash).not.toBe(created.packHash)
+    const renamed = updated.skills.find(s => s.name === 'toolkit-v2')!
+    expect(renamed.files?.map(f => f.relativePath)).toEqual(['references/guide.md', 'scripts/run.py'])
+    const diskPy = await readFile(join(renamed.skillDir, 'scripts', 'run.py'), 'utf8')
+    expect(diskPy).toBe('print("v2")\n')
+  })
 })

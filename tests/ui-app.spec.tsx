@@ -403,17 +403,39 @@ describe('TeamCraftApp Multi-Project Sidebar & Pages Web UI', () => {
     expect(within(list).queryByRole('button', { name: /Unused Role/ })).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: /Add MCP/ }))
     const drawer = within(screen.getByRole('dialog'))
+    // Scheme A: no manual enable checkbox or sync-all button; mcp.json is single source of truth
+    expect(drawer.queryByRole('button', { name: /Sync/ })).toBeNull()
+    expect(drawer.queryByRole('checkbox', { name: /Enable/i })).toBeNull()
     fireEvent.change(drawer.getByLabelText('Server name'), { target: { value: 'team' } })
     fireEvent.change(drawer.getByLabelText('Command'), { target: { value: 'docs-server' } })
     fireEvent.click(drawer.getByText('Apply to role'))
     expect(drawer.getByRole('alert').textContent).toMatch(/team/)
     fireEvent.change(drawer.getByLabelText('Server name'), { target: { value: 'docs' } })
     fireEvent.click(drawer.getByText('Apply to role'))
+    // Directly editing raw mcp.json also auto-syncs capabilities.mcp without any manual sync button
+    const mcpTextarea = drawer.getByLabelText(/mcp\.json/) as HTMLTextAreaElement
+    fireEvent.change(mcpTextarea, {
+      target: {
+        value: JSON.stringify(
+          {
+            mcpServers: {
+              docs: { transport: 'stdio', command: 'docs-server', args: [] },
+              web: { transport: 'http', url: 'https://example.org/mcp' },
+            },
+          },
+          null,
+          2,
+        ),
+      },
+    })
     fireEvent.click(drawer.getByText('Save Changes'))
     await waitFor(() => expect(saveRolePack).toHaveBeenCalledTimes(1))
     const payload = saveRolePack.mock.calls[0]![0]
-    expect(JSON.parse(payload.mcpJsonText!).mcpServers).toEqual({ docs: { transport: 'stdio', command: 'docs-server', args: [] } })
-    expect(parse(payload.roleYamlText).capabilities.mcp).toEqual(['team', 'docs'])
+    expect(JSON.parse(payload.mcpJsonText!).mcpServers).toEqual({
+      docs: { transport: 'stdio', command: 'docs-server', args: [] },
+      web: { transport: 'http', url: 'https://example.org/mcp' },
+    })
+    expect(parse(payload.roleYamlText).capabilities.mcp).toEqual(['team', 'docs', 'web'])
     expect(payload.skills).toEqual([{ name: 'project-guide', content: snap.roles[0]!.skills[0]!.content }])
 
     fireEvent.click(await screen.findByRole('button', { name: /Add skill/ }))
@@ -3474,5 +3496,104 @@ describe('TeamCraftApp Multi-Project Sidebar & Pages Web UI', () => {
     Object.defineProperty(membersScroll, 'scrollTop', { value: 0, writable: true, configurable: true })
     fireEvent.scroll(membersScroll)
     expect(card1.querySelector('[data-project-member-search="team-1"]')).toBeNull()
+  })
+
+  it('supports uploading skill folder/assets, creating and inline-editing skill text scripts/docs in RoleEditor', async () => {
+    const base = buildFixtureSnapshot()
+    const saveRolePack = vi.fn(async (_req: Parameters<TeamCraftClientApi['saveRolePack']>[0]) => base.roles[0]!)
+    const readRoleSkillFile = vi.fn(async (req: { relativePath: string }) => ({
+      relativePath: req.relativePath,
+      content: 'print("from disk")\n',
+      sizeBytes: 19,
+    }))
+    const roleWithAssets: TeamSnapshot['roles'][number] = {
+      ...base.roles[0]!,
+      skills: [
+        {
+          name: 'data-kit',
+          description: 'Data toolkit',
+          skillDir: 'F:\\repo\\.team-craft\\roles\\reviewer\\skills\\data-kit',
+          skillFile: 'F:\\repo\\.team-craft\\roles\\reviewer\\skills\\data-kit\\SKILL.md',
+          source: 'role',
+          content: '---\nname: data-kit\ndescription: Data toolkit\n---\n# Data Kit\n',
+          files: [
+            { relativePath: 'scripts/analyze.py', sizeBytes: 19, isText: true },
+            { relativePath: 'assets/template.bin', sizeBytes: 128, isText: false },
+          ],
+        },
+      ],
+    }
+    const snap: TeamSnapshot = { ...base, roles: [roleWithAssets] }
+    render(
+      <TeamCraftApp
+        api={makeMockApi(snap, { saveRolePack, readRoleSkillFile })}
+        initialTeamId="team-1"
+        locale="en-US"
+      />,
+    )
+
+    fireEvent.click(await screen.findByRole('button', { name: 'More' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Roles & Members' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit role' }))
+    const drawer = within(screen.getByRole('dialog'))
+    fireEvent.click(drawer.getByRole('button', { name: /^Skills/ }))
+
+    // 1. Existing text script loads on demand and can be edited inline
+    fireEvent.click(drawer.getByRole('tab', { name: /scripts\/analyze\.py/ }))
+    await waitFor(() =>
+      expect(readRoleSkillFile).toHaveBeenCalledWith({
+        teamId: 'team-1',
+        roleId: 'reviewer',
+        scope: 'project',
+        skillDirName: 'data-kit',
+        relativePath: 'scripts/analyze.py',
+      }),
+    )
+    const pyEditor = (await drawer.findByLabelText('scripts/analyze.py')) as HTMLTextAreaElement
+    await waitFor(() => expect(pyEditor.value).toBe('print("from disk")\n'))
+    fireEvent.change(pyEditor, { target: { value: 'print("edited inline")\n' } })
+
+    // 2. Delete existing binary asset
+    fireEvent.click(drawer.getByRole('button', { name: 'Delete assets/template.bin' }))
+    expect(drawer.queryByRole('tab', { name: /assets\/template\.bin/ })).toBeNull()
+
+    // 3. Create a new reference markdown file inline and write content
+    fireEvent.click(drawer.getByRole('button', { name: '+ New file' }))
+    const newFileInput = drawer.getByLabelText('Relative path, e.g. scripts/check.py')
+    fireEvent.change(newFileInput, { target: { value: 'references/guide.md' } })
+    fireEvent.click(drawer.getByRole('button', { name: 'Apply to role' }))
+    const mdEditor = (await drawer.findByLabelText('references/guide.md')) as HTMLTextAreaElement
+    fireEvent.change(mdEditor, { target: { value: '# Reference Guide\n' } })
+
+    // 4. Rename data-kit -> data-kit-v2 and import a second skill folder containing SKILL.md + a script file
+    fireEvent.change(drawer.getByLabelText('Skill directory'), { target: { value: 'data-kit-v2' } })
+    const folderInput = drawer.getByLabelText('Import folder') as HTMLInputElement
+    const skillMdFile = new File(['---\nname: my-imported\ndescription: Imported\n---\n# Imported\n'], 'SKILL.md', {
+      type: 'text/markdown',
+    })
+    Object.defineProperty(skillMdFile, 'webkitRelativePath', { value: 'my-imported/SKILL.md' })
+    const scriptFile = new File(['echo ok\n'], 'run.sh', { type: 'text/plain' })
+    Object.defineProperty(scriptFile, 'webkitRelativePath', { value: 'my-imported/scripts/run.sh' })
+    fireEvent.change(folderInput, { target: { files: [skillMdFile, scriptFile] } })
+    await waitFor(() => expect(drawer.getByRole('tab', { name: /scripts\/run\.sh/ })).toBeTruthy())
+
+    // 5. Save and verify delta payload (sourceName on rename, upsertFiles, deleteFiles)
+    fireEvent.click(drawer.getByRole('button', { name: 'Save Changes' }))
+    await waitFor(() => expect(saveRolePack).toHaveBeenCalledTimes(1))
+    const savedSkills = saveRolePack.mock.calls[0]![0].skills!
+    expect(savedSkills).toHaveLength(2)
+    expect(savedSkills[0]).toMatchObject({
+      name: 'data-kit-v2',
+      sourceName: 'data-kit',
+      deleteFiles: ['assets/template.bin'],
+      upsertFiles: [
+        { relativePath: 'references/guide.md', encoding: 'utf8', content: '# Reference Guide\n' },
+        { relativePath: 'scripts/analyze.py', encoding: 'utf8', content: 'print("edited inline")\n' },
+      ],
+    })
+    expect(savedSkills[1]).toMatchObject({
+      name: 'my-imported',
+      upsertFiles: [{ relativePath: 'scripts/run.sh', encoding: 'utf8', content: 'echo ok\n' }],
+    })
   })
 })

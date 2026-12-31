@@ -27,7 +27,9 @@ import {
   type MemberScope,
   type Message,
   type PermissionDecision,
+  type RolePackSkillSaveItem,
   type RoleScope,
+  type RoleSkillFileContent,
   type RunEvent,
   type RuntimeKind,
   type RuntimeModelsSnapshot,
@@ -437,12 +439,24 @@ export class TeamCraftHostService extends TypertRemoteService {
     roleYamlText: string
     charterText: string
     mcpJsonText: string
-    skills?: readonly { readonly name: string; readonly content: string }[]
+    skills?: readonly RolePackSkillSaveItem[]
     replaceSkills?: boolean
     mode?: 'create' | 'edit'
   }): Promise<LoadedRolePack> {
     const { teamId, ...rest } = req
     return this.engine.saveRolePack(teamId, rest)
+  }
+
+  @Remote('readRoleSkillFile')
+  async readRoleSkillFile(req: {
+    teamId: string
+    roleId: string
+    scope: RoleScope
+    skillDirName: string
+    relativePath: string
+  }): Promise<RoleSkillFileContent> {
+    const { teamId, ...rest } = req
+    return this.engine.readRoleSkillFile(teamId, rest)
   }
 
   @Remote('setRoleArchived')

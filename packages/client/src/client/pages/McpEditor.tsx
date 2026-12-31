@@ -28,9 +28,9 @@ const clientMcpJsonSchema = z.object({
   mcpServers: z.record(z.string().min(1), clientMcpServerEntrySchema).default({}),
 })
 
-function serverDraft(original: string, server?: McpServerConfig, enabled = true) {
+function serverDraft(original: string, server?: McpServerConfig) {
   return {
-    original, name: original, enabled, transport: server?.transport ?? 'stdio',
+    original, name: original, transport: server?.transport ?? 'stdio',
     command: server?.command ?? '', url: server?.url ?? '',
     args: JSON.stringify(server?.args ?? []),
     env: JSON.stringify(server?.env ?? {}, null, 2),
@@ -48,7 +48,7 @@ interface McpEditorProps {
   onError: (message: string) => void
 }
 
-function readServers(json: string) {
+export function readMcpServers(json: string) {
   try {
     const raw = JSON.parse(json.trim() || '{"mcpServers":{}}')
     const parsed = clientMcpJsonSchema.safeParse(raw)
@@ -66,11 +66,16 @@ function hasExtraConfig(d: ReturnType<typeof serverDraft> | null): boolean {
   return d.transport === 'stdio' ? d.env.trim() !== '{}' : d.headers.trim() !== '{}'
 }
 
+export function syncMcpRefs(existingEnabled: readonly string[], serverNames: readonly string[]): string[] {
+  const base = existingEnabled.filter(k => k === 'team')
+  return [...new Set([...base, ...serverNames.filter(name => name !== 'team')])]
+}
+
 export function McpEditor({ json, enabled, initial, onJson, onApply, onPending, onError }: McpEditorProps) {
   const { t } = useI18n()
-  const config = React.useMemo(() => readServers(json), [json])
+  const config = React.useMemo(() => readMcpServers(json), [json])
   const [draft, setDraft] = useState(() => initial === undefined ? null :
-    serverDraft(initial, config?.servers[initial], !initial || enabled.includes(initial)))
+    serverDraft(initial, config?.servers[initial]))
   const [moreOpen, setMoreOpen] = useState(() => hasExtraConfig(draft))
   const names = Object.keys(config?.servers ?? {})
   const openDraft = (next: typeof draft) => {
@@ -85,18 +90,12 @@ export function McpEditor({ json, enabled, initial, onJson, onApply, onPending, 
     onPending(true)
   }
 
-  function apply(action: 'save' | 'remove' | 'sync', remove?: string) {
+  function apply(action: 'save' | 'remove', remove?: string) {
     if (!config) return onError(t('mgServerInvalid'))
     try {
       const servers = { ...config.raw.mcpServers }
-      const refs = new Set(enabled)
-      if (action === 'sync') {
-        onApply(json, [...new Set([...enabled.filter(k => k === 'team'), ...names])])
-        return
-      }
       if (action === 'remove' && remove) {
         delete servers[remove]
-        refs.delete(remove)
       }
       if (action === 'save' && draft) {
         const name = draft.name.trim()
@@ -126,18 +125,15 @@ export function McpEditor({ json, enabled, initial, onJson, onApply, onPending, 
         }
         if (draft.original && draft.original !== name) {
           delete servers[draft.original]
-          refs.delete(draft.original)
         }
         servers[name] = entry
-        if (draft.enabled) refs.add(name)
-        else refs.delete(name)
       }
       const next = { ...config.raw, mcpServers: servers }
       const checked = clientMcpJsonSchema.safeParse(next)
       if (!checked.success) {
         return onError(checked.error.issues.map(i => i.path.join('.') + ' · ' + i.message).join('\n'))
       }
-      onApply(JSON.stringify(next, null, 2) + '\n', [...refs])
+      onApply(JSON.stringify(next, null, 2) + '\n', syncMcpRefs(enabled, Object.keys(checked.data.mcpServers)))
       openDraft(null)
     } catch (err) {
       onError(err instanceof Error ? err.message : String(err))
@@ -156,8 +152,8 @@ export function McpEditor({ json, enabled, initial, onJson, onApply, onPending, 
     {names.map(key => (
       <div key={key} className={ui.between}>
         <button type="button" disabled={!!draft}
-          onClick={() => openDraft(serverDraft(key, config?.servers[key], enabled.includes(key)))}>
-          {key} · {config?.servers[key]?.transport} · {t(enabled.includes(key) ? 'mgEnabled' : 'mgOff')}
+          onClick={() => openDraft(serverDraft(key, config?.servers[key]))}>
+          {key} · {config?.servers[key]?.transport}
         </button>
         <button type="button" className={ui.danger} disabled={!!draft}
           onClick={() => apply('remove', key)}>{t('rolesRemoveSkillBtn')}</button>
@@ -181,8 +177,6 @@ export function McpEditor({ json, enabled, initial, onJson, onApply, onPending, 
         <label>{extraField} · JSON<textarea rows={3} value={draft[extraField]} spellCheck={false}
           onChange={e => updateDraft({ ...draft, [extraField]: e.target.value })} /></label>
       </details>
-      <label className={ui.check}><input type="checkbox" checked={draft.enabled}
-        onChange={e => updateDraft({ ...draft, enabled: e.target.checked })} />{t('mgEnable')}</label>
       <div className={ui.wrap}>
         <button type="button" onClick={() => updateDraft({ ...draft, name: draft.name || 'docs',
           command: 'docs-server', args: '["--stdio"]', url: 'https://example.org/mcp' })}>{t('mgServerExample')}</button>
@@ -191,12 +185,21 @@ export function McpEditor({ json, enabled, initial, onJson, onApply, onPending, 
       </div>
     </div>}
     <label>{t('rolesMcpLabel')}
-      <textarea spellCheck={false} rows={8} value={json} readOnly={!!draft} onChange={e => onJson(e.target.value)} />
+      <textarea
+        spellCheck={false}
+        rows={8}
+        value={json}
+        readOnly={!!draft}
+        onChange={e => {
+          const nextJson = e.target.value
+          const parsed = readMcpServers(nextJson)
+          if (parsed) {
+            onApply(nextJson, syncMcpRefs(enabled, Object.keys(parsed.servers)))
+          } else {
+            onJson(nextJson)
+          }
+        }}
+      />
     </label>
-    <div className={ui.between}>
-      <span>{t('mgRefs')} · {enabled.join(', ') || t('none')}</span>
-      <button type="button" className={ui.accent} disabled={!!draft || !config}
-        onClick={() => apply('sync')}>{t('mgSync')}</button>
-    </div>
   </>
 }

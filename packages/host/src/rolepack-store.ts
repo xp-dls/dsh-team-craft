@@ -5,14 +5,20 @@
  */
 
 import { createHash } from 'node:crypto'
-import { cp, mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
-import { basename, join, resolve } from 'node:path'
+import { cp, mkdir, readdir, readFile, rm, rmdir, stat, writeFile } from 'node:fs/promises'
+import { basename, dirname, join, resolve } from 'node:path'
 import YAML from 'yaml'
 import {
   assertInsideRoot,
+  isSkillAssetTextPath,
   memberDirName,
   RESERVED_MCP_TEAM_NAME,
   sanitizePathSegment,
+  SKILL_ASSET_IGNORED_SEGMENTS,
+  SKILL_ASSET_MAX_FILE_BYTES,
+  SKILL_ASSET_MAX_FILES_PER_SKILL,
+  SKILL_ASSET_MAX_INLINE_EDIT_BYTES,
+  SKILL_ASSET_MAX_TOTAL_BYTES,
   TC_TOOL_NAMES,
   TeamCraftError,
   validateRolePackConfig,
@@ -20,8 +26,11 @@ import {
   type LoadedRolePack,
   type MaterializationPreview,
   type McpJsonConfig,
+  type RolePackSkillSaveItem,
   type RoleScope,
+  type RoleSkillFileContent,
   type RoleYamlConfig,
+  type SkillAssetMeta,
 } from '@magic-agents/dsh-team-craft/shared'
 
 export interface RolePackSaveInput {
@@ -31,7 +40,7 @@ export interface RolePackSaveInput {
   readonly roleYamlText: string
   readonly charterText: string
   readonly mcpJsonText: string
-  readonly skills?: readonly { readonly name: string; readonly content: string }[]
+  readonly skills?: readonly RolePackSkillSaveItem[]
   readonly replaceSkills?: boolean
   readonly mode?: 'create' | 'edit'
 }
@@ -77,6 +86,63 @@ async function existsFile(filePath: string): Promise<boolean> {
   }
 }
 
+const IGNORED_SKILL_SEGMENT_SET = new Set<string>(SKILL_ASSET_IGNORED_SEGMENTS)
+
+function normalizeSkillAssetRelativePath(raw: string): string {
+  const normalized = raw.trim().replace(/\\/g, '/').replace(/^(\.\/)+/, '')
+  if (!normalized || normalized.startsWith('/') || /^[a-zA-Z]:/.test(normalized)) {
+    throw new TeamCraftError('role/invalid-skill-asset', `Invalid skill asset path: "${raw}"`)
+  }
+  const segments = normalized.split('/')
+  for (const seg of segments) {
+    if (!seg || seg === '.' || seg === '..' || /[<>:"|?*\x00-\x1f]/.test(seg) || seg.endsWith('.') || seg.endsWith(' ')) {
+      throw new TeamCraftError('role/invalid-skill-asset', `Invalid path segment "${seg}" in skill asset "${raw}"`)
+    }
+  }
+  const joined = segments.join('/')
+  if (joined.toLowerCase() === 'skill.md') {
+    throw new TeamCraftError('role/invalid-skill-asset', 'SKILL.md must be edited via the main skill content field')
+  }
+  return joined
+}
+
+async function collectSkillAssetMetas(skillDir: string): Promise<SkillAssetMeta[]> {
+  const assets: SkillAssetMeta[] = []
+  const walk = async (dir: string, relPrefix: string): Promise<void> => {
+    const entries = await readdir(dir, { withFileTypes: true })
+    entries.sort((a, b) => a.name.localeCompare(b.name))
+    for (const entry of entries) {
+      if (IGNORED_SKILL_SEGMENT_SET.has(entry.name.toLowerCase())) continue
+      const relPath = relPrefix ? `${relPrefix}/${entry.name}` : entry.name
+      if (relPrefix === '' && entry.name.toLowerCase() === 'skill.md') continue
+      const fullPath = join(dir, entry.name)
+      if (entry.isDirectory()) {
+        await walk(fullPath, relPath)
+      } else if (entry.isFile()) {
+        const info = await stat(fullPath)
+        assets.push({
+          relativePath: relPath,
+          sizeBytes: info.size,
+          isText: info.size <= SKILL_ASSET_MAX_INLINE_EDIT_BYTES && isSkillAssetTextPath(relPath),
+        })
+      }
+    }
+  }
+  await walk(skillDir, '')
+  return assets
+}
+
+async function pruneEmptySkillParents(skillDir: string, startDir: string): Promise<void> {
+  const rootResolved = resolve(skillDir)
+  let current = resolve(startDir)
+  while (current !== rootResolved && current.startsWith(rootResolved)) {
+    const remaining = await readdir(current).catch(() => null)
+    if (!remaining || remaining.length > 0) break
+    await rmdir(current).catch(() => undefined)
+    current = dirname(current)
+  }
+}
+
 export async function discoverSkillsInRoot(
   rootDir: string,
   source: DiscoveredSkill['source'],
@@ -86,11 +152,13 @@ export async function discoverSkillsInRoot(
   const found: DiscoveredSkill[] = []
   for (const entry of entries) {
     if (!entry.isDirectory()) continue
+    if (entry.name.startsWith('.tc-staging-')) continue
     const skillDir = join(rootDir, entry.name)
     const skillFile = join(skillDir, 'SKILL.md')
     if (!(await existsFile(skillFile))) continue
     const raw = await readFile(skillFile, 'utf8')
     const meta = parseSkillFrontmatter(raw, entry.name)
+    const files = await collectSkillAssetMetas(skillDir)
     found.push({
       name: meta.name,
       description: meta.description,
@@ -98,6 +166,7 @@ export async function discoverSkillsInRoot(
       skillFile,
       source,
       content: raw,
+      files,
     })
   }
   return found.sort((a, b) => a.name.localeCompare(b.name))
@@ -466,31 +535,159 @@ export class RolePackStore {
     if (input.skills !== undefined) {
       const skillsRoot = join(packDir, 'skills')
       await mkdir(skillsRoot, { recursive: true })
-      const keptDirs = new Set<string>()
-      for (const skill of input.skills) {
+
+      // Validate total upsert byte budget and asset paths up front before mutating disk.
+      let totalUpsertBytes = 0
+      const preparedSkills = input.skills.map(skill => {
         const safeSkill = sanitizePathSegment(skill.name)
-        keptDirs.add(safeSkill)
-        const skillDir = assertInsideRoot(skillsRoot, join(skillsRoot, safeSkill))
-        await mkdir(skillDir, { recursive: true })
-        await writeFile(join(skillDir, 'SKILL.md'), skill.content, 'utf8')
-      }
-      if (input.replaceSkills) {
-        const entries = await readdir(skillsRoot, { withFileTypes: true })
-        for (const entry of entries) {
-          if (entry.isDirectory() && !keptDirs.has(entry.name)) {
-            const obsolete = assertInsideRoot(skillsRoot, join(skillsRoot, entry.name))
-            await rm(obsolete, { recursive: true, force: true })
+        const safeSource = skill.sourceName ? sanitizePathSegment(skill.sourceName) : undefined
+        const deleteFiles = (skill.deleteFiles ?? []).map(normalizeSkillAssetRelativePath)
+        const upsertFiles = (skill.upsertFiles ?? []).map(item => {
+          const relativePath = normalizeSkillAssetRelativePath(item.relativePath)
+          const buf = item.encoding === 'base64' ? Buffer.from(item.content, 'base64') : Buffer.from(item.content, 'utf8')
+          if (buf.byteLength > SKILL_ASSET_MAX_FILE_BYTES) {
+            throw new TeamCraftError(
+              'role/skill-asset-too-large',
+              `Skill asset "${relativePath}" exceeds ${Math.round(SKILL_ASSET_MAX_FILE_BYTES / (1024 * 1024))} MB limit`,
+            )
+          }
+          totalUpsertBytes += buf.byteLength
+          if (totalUpsertBytes > SKILL_ASSET_MAX_TOTAL_BYTES) {
+            throw new TeamCraftError(
+              'role/skill-asset-too-large',
+              `Total uploaded skill assets exceed ${Math.round(SKILL_ASSET_MAX_TOTAL_BYTES / (1024 * 1024))} MB limit`,
+            )
+          }
+          return { relativePath, buf }
+        })
+        return { safeSkill, safeSource, content: skill.content, deleteFiles, upsertFiles }
+      })
+
+      // Stage any existing skill directories that are being renamed so renames/swaps preserve all assets cleanly.
+      const stagingDir = join(skillsRoot, `.tc-staging-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`)
+      const stagedSources = new Map<string, string>()
+      try {
+        for (const item of preparedSkills) {
+          if (!item.safeSource || item.safeSource === item.safeSkill || stagedSources.has(item.safeSource)) continue
+          const srcDir = assertInsideRoot(skillsRoot, join(skillsRoot, item.safeSource))
+          if (await existsDir(srcDir)) {
+            await mkdir(stagingDir, { recursive: true })
+            const dstStage = assertInsideRoot(stagingDir, join(stagingDir, item.safeSource))
+            await cp(srcDir, dstStage, { recursive: true, force: true })
+            stagedSources.set(item.safeSource, dstStage)
           }
         }
-        // Clean up legacy `.agents/skills` copy if migrating an existing role pack on save.
-        const legacySkillsRoot = assertInsideRoot(packDir, join(packDir, '.agents', 'skills'))
-        if (await existsDir(legacySkillsRoot)) {
-          await rm(legacySkillsRoot, { recursive: true, force: true })
+
+        const keptDirs = new Set<string>()
+        for (const item of preparedSkills) {
+          keptDirs.add(item.safeSkill)
+          const skillDir = assertInsideRoot(skillsRoot, join(skillsRoot, item.safeSkill))
+          if (item.safeSource && item.safeSource !== item.safeSkill) {
+            const staged = stagedSources.get(item.safeSource)
+            if (staged) {
+              if (await existsDir(skillDir)) {
+                await rm(skillDir, { recursive: true, force: true })
+              }
+              await cp(staged, skillDir, { recursive: true, force: true })
+            }
+          }
+          await mkdir(skillDir, { recursive: true })
+
+          for (const relPath of item.deleteFiles) {
+            const target = assertInsideRoot(skillDir, resolve(skillDir, relPath))
+            await rm(target, { force: true })
+            await pruneEmptySkillParents(skillDir, dirname(target))
+          }
+
+          for (const up of item.upsertFiles) {
+            const target = assertInsideRoot(skillDir, resolve(skillDir, up.relativePath))
+            await mkdir(dirname(target), { recursive: true })
+            await writeFile(target, up.buf)
+          }
+
+          await writeFile(join(skillDir, 'SKILL.md'), item.content, 'utf8')
+
+          const finalAssets = await collectSkillAssetMetas(skillDir)
+          if (finalAssets.length > SKILL_ASSET_MAX_FILES_PER_SKILL) {
+            throw new TeamCraftError(
+              'role/skill-too-many-files',
+              `Skill "${item.safeSkill}" has ${finalAssets.length} attached files (limit: ${SKILL_ASSET_MAX_FILES_PER_SKILL})`,
+            )
+          }
+        }
+
+        if (input.replaceSkills) {
+          const entries = await readdir(skillsRoot, { withFileTypes: true })
+          for (const entry of entries) {
+            if (entry.isDirectory() && !entry.name.startsWith('.tc-staging-') && !keptDirs.has(entry.name)) {
+              const obsolete = assertInsideRoot(skillsRoot, join(skillsRoot, entry.name))
+              await rm(obsolete, { recursive: true, force: true })
+            }
+          }
+          // Clean up legacy `.agents/skills` copy if migrating an existing role pack on save.
+          const legacySkillsRoot = assertInsideRoot(packDir, join(packDir, '.agents', 'skills'))
+          if (await existsDir(legacySkillsRoot)) {
+            await rm(legacySkillsRoot, { recursive: true, force: true })
+          }
+        }
+      } finally {
+        if (await existsDir(stagingDir)) {
+          await rm(stagingDir, { recursive: true, force: true })
         }
       }
     }
 
     return this.loadRolePackFromDir(packDir, input.scope, undefined, input.workspacePath)
+  }
+
+  async readRoleSkillFile(input: {
+    readonly roleId: string
+    readonly scope: RoleScope
+    readonly workspacePath?: string
+    readonly skillDirName: string
+    readonly relativePath: string
+  }): Promise<RoleSkillFileContent> {
+    const safeId = sanitizePathSegment(input.roleId)
+    const safeSkill = sanitizePathSegment(input.skillDirName)
+    const relPath = normalizeSkillAssetRelativePath(input.relativePath)
+    const baseRoot = input.scope === 'project'
+      ? (() => {
+          if (!input.workspacePath) throw new TeamCraftError('role/missing-workspace', 'Project scope requires workspacePath')
+          return this.projectRolesRoot(input.workspacePath)
+        })()
+      : this.globalRolesRoot
+    const packDir = assertInsideRoot(baseRoot, join(baseRoot, safeId))
+    let skillDir = assertInsideRoot(packDir, join(packDir, 'skills', safeSkill))
+    if (!(await existsDir(skillDir))) {
+      const loaded = await this.loadRolePackFromDir(packDir, input.scope, undefined, input.workspacePath)
+      const matched = loaded.skills.find(
+        s => s.source === 'role' && (basename(s.skillDir) === safeSkill || s.name === input.skillDirName),
+      )
+      if (!matched) {
+        throw new TeamCraftError('role/skill-not-found', `Skill "${safeSkill}" not found in role "${safeId}"`)
+      }
+      skillDir = assertInsideRoot(packDir, matched.skillDir)
+    }
+    const target = assertInsideRoot(skillDir, resolve(skillDir, relPath))
+    if (!(await existsFile(target))) {
+      throw new TeamCraftError('role/skill-asset-not-found', `Skill file "${relPath}" not found`)
+    }
+    const info = await stat(target)
+    if (info.size > SKILL_ASSET_MAX_INLINE_EDIT_BYTES) {
+      throw new TeamCraftError(
+        'role/skill-asset-not-editable',
+        `Skill file "${relPath}" is too large for inline editing (${Math.round(info.size / 1024)} KB)`,
+      )
+    }
+    const buf = await readFile(target)
+    if (buf.includes(0)) {
+      throw new TeamCraftError('role/skill-asset-not-editable', `Skill file "${relPath}" is binary and cannot be edited as text`)
+    }
+    return {
+      relativePath: relPath,
+      content: buf.toString('utf8'),
+      sizeBytes: buf.byteLength,
+    }
   }
 
   async deleteRolePack(roleId: string, scope: RoleScope, workspacePath?: string): Promise<void> {
@@ -587,7 +784,8 @@ export class RolePackStore {
     for (const s of skills) {
       hash.update('\0')
       hash.update(s.name)
-      hash.update(await readFile(s.skillFile, 'utf8'))
+      hash.update('\0')
+      hash.update(await computeDirectoryTreeHash(s.skillDir))
     }
 
     return {

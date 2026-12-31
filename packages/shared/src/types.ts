@@ -107,6 +107,32 @@ export interface RoleYamlConfig {
   }
 }
 
+export interface SkillAssetMeta {
+  readonly relativePath: string
+  readonly sizeBytes: number
+  readonly isText: boolean
+}
+
+export interface SkillAssetUpsert {
+  readonly relativePath: string
+  readonly encoding: 'utf8' | 'base64'
+  readonly content: string
+}
+
+export interface RolePackSkillSaveItem {
+  readonly name: string
+  readonly sourceName?: string
+  readonly content: string
+  readonly upsertFiles?: readonly SkillAssetUpsert[]
+  readonly deleteFiles?: readonly string[]
+}
+
+export interface RoleSkillFileContent {
+  readonly relativePath: string
+  readonly content: string
+  readonly sizeBytes: number
+}
+
 export interface DiscoveredSkill {
   readonly name: string
   readonly description: string
@@ -114,6 +140,7 @@ export interface DiscoveredSkill {
   readonly skillFile: string
   readonly source: 'workspace' | 'role' | 'member'
   readonly content?: string
+  readonly files?: readonly SkillAssetMeta[]
 }
 
 export interface LoadedRolePack {

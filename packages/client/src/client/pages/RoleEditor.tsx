@@ -4,13 +4,14 @@ import type { LoadedRolePack, RoleScope, RoleYamlConfig, RuntimeKind } from '@ma
 import type { TeamCraftClientApi } from '../types.js'
 import { formatRuntime, useI18n } from '../i18n.js'
 import { Drawer } from '../Management.js'
-import { McpEditor } from './McpEditor.js'
+import { McpEditor, readMcpServers, syncMcpRefs } from './McpEditor.js'
+import {
+  importSkillDirectoryFiles,
+  SkillAssetsEditor,
+  toRolePackSkillSaveItem,
+  type EditableSkill,
+} from './RoleSkillFiles.js'
 import ui from '../management.module.css'
-
-interface EditableSkill {
-  readonly name: string
-  readonly content: string
-}
 
 const ROLE_ID_PATTERN = /^[a-z0-9][a-z0-9_-]*$/
 
@@ -57,6 +58,8 @@ const DEFAULT_MCP_JSON = '{\n  "mcpServers": {}\n}\n'
 const DEFAULT_SKILL: EditableSkill = {
   name: 'project-guide',
   content: '---\nname: project-guide\ndescription: Project-specific workflow guidance\n---\n\n# Steps\n1. Inspect repository conventions.\n',
+  assets: [],
+  deletedPaths: [],
 }
 
 
@@ -78,7 +81,12 @@ function newSkill(files: EditableSkill[]): EditableSkill {
   let i = files.length + 1
   while (files.some(file => file.name === 'skill-' + i)) i++
   const name = 'skill-' + i
-  return { name, content: '---\nname: ' + name + '\ndescription: Custom role skill\n---\n\n# Steps\n' }
+  return {
+    name,
+    content: '---\nname: ' + name + '\ndescription: Custom role skill\n---\n\n# Steps\n',
+    assets: [],
+    deletedPaths: [],
+  }
 }
 
 interface EditorProps {
@@ -150,14 +158,26 @@ export function RoleEditor({ request, api, teamId, onClose, onSaved }: EditorPro
   const [pending, setPending] = useState(request.server !== undefined)
   const [skills, setSkills] = useState<EditableSkill[]>(() => {
     if (!role) return [DEFAULT_SKILL]
-    const files = localSkills(role).map(s => ({
-      name: s.skillDir.split(/[\\/]/).filter(Boolean).pop() || s.name,
-      content: s.content ?? '---\nname: ' + s.name + '\ndescription: ' + s.description + '\n---\n',
-    }))
+    const files: EditableSkill[] = localSkills(role).map(s => {
+      const dirName = s.skillDir.split(/[\\/]/).filter(Boolean).pop() || s.name
+      return {
+        name: dirName,
+        sourceName: dirName,
+        content: s.content ?? '---\nname: ' + s.name + '\ndescription: ' + s.description + '\n---\n',
+        assets: (s.files ?? []).map(f => ({
+          relativePath: f.relativePath,
+          sizeBytes: f.sizeBytes,
+          isText: f.isText,
+          source: 'existing' as const,
+        })),
+        deletedPaths: [],
+      }
+    })
     if (request.skill === 'add') files.push(newSkill(files))
     return files
   })
   const [index, setIndex] = useState(request.skill === 'add' ? skills.length - 1 : request.skill ?? 0)
+  const importSkillFolderRef = React.useRef<HTMLInputElement | null>(null)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const file = skills[index]
@@ -238,7 +258,10 @@ export function RoleEditor({ request, api, teamId, onClose, onSaved }: EditorPro
       return problem('policies', t('roleBudgetError'))
     }
     if (!charter.trim()) return problem('charter', t('mgEmptyCharter'))
-    const files = skills.map(s => ({ name: s.name.trim(), content: s.content }))
+    const parsedMcp = readMcpServers(json)
+    if (!parsedMcp) return problem('mcp', t('mgServerInvalid'))
+    if (Object.hasOwn(parsedMcp.servers, 'team')) return problem('mcp', t('mgServerProblem'))
+    const files = skills.map(toRolePackSkillSaveItem)
     if (new Set(files.map(s => s.name.toLowerCase())).size !== files.length ||
         files.some(s => !s.name || !s.content.trim() || /[\\/:*?"<>|]/.test(s.name) || ['.', '..'].includes(s.name))) {
       return problem('skills', t('mgSkillProblem'))
@@ -247,6 +270,11 @@ export function RoleEditor({ request, api, teamId, onClose, onSaved }: EditorPro
     setError('')
     try {
       const output = doc.clone()
+      const syncedMcp = syncMcpRefs(mcpEnabled, Object.keys(parsedMcp.servers))
+      const mcpChanged =
+        syncedMcp.length !== mcpEnabled.length ||
+        syncedMcp.some((ref, idx) => ref !== mcpEnabled[idx])
+      if (mcpChanged) output.setIn(['capabilities', 'mcp'], syncedMcp)
       if (config.name !== cleanName) output.setIn(['name'], cleanName)
       if (config.description !== cleanDesc) output.setIn(['description'], cleanDesc)
       if (config.charter !== charterPath) output.setIn(['charter'], charterPath)
@@ -450,10 +478,35 @@ export function RoleEditor({ request, api, teamId, onClose, onSaved }: EditorPro
           <div className={ui.fields} hidden={tab !== 'skills'}>
             <div className={ui.between}>
               <h3>{t('rolesSkillsSectionLabel')}</h3>
-              <button type="button" className={ui.accent} onClick={() => {
-                setIndex(skills.length)
-                setSkills([...skills, newSkill(skills)])
-              }}>+ {t('mgNewSkill')}</button>
+              <div className={ui.wrap}>
+                <button type="button" className={ui.accent} onClick={() => importSkillFolderRef.current?.click()}>
+                  {t('skillImportFolderBtn')}
+                </button>
+                <button type="button" className={ui.accent} onClick={() => {
+                  setIndex(skills.length)
+                  setSkills([...skills, newSkill(skills)])
+                }}>+ {t('mgNewSkill')}</button>
+                <input
+                  ref={importSkillFolderRef}
+                  type="file"
+                  multiple
+                  hidden
+                  aria-label={t('skillImportFolderBtn')}
+                  {...({ webkitdirectory: '' } as React.InputHTMLAttributes<HTMLInputElement>)}
+                  onChange={e => {
+                    const selectedFiles = e.target.files
+                    if (!selectedFiles?.length) return
+                    setError('')
+                    void importSkillDirectoryFiles(selectedFiles, skills.map(s => s.name))
+                      .then(imported => {
+                        setIndex(skills.length)
+                        setSkills(prev => [...prev, imported])
+                      })
+                      .catch(err => setError(err instanceof Error ? err.message : String(err)))
+                    e.target.value = ''
+                  }}
+                />
+              </div>
             </div>
             <label className={ui.check}>
               <input type="checkbox" checked={doc.getIn(['skills', 'inheritWorkspaceSkills']) !== false}
@@ -463,7 +516,9 @@ export function RoleEditor({ request, api, teamId, onClose, onSaved }: EditorPro
             <small className={ui.sub}>{t('mgSkillHint')}</small>
             <div className={ui.wrap}>
               {skills.map((s, i) => <button key={i} type="button" aria-pressed={index === i}
-                onClick={() => setIndex(i)}>{s.name || '—'}</button>)}
+                onClick={() => setIndex(i)}>
+                {s.name || '—'}{s.assets.length > 0 ? ` (+${s.assets.length})` : ''}
+              </button>)}
             </div>
             {file ? <>
               <label>{t('mgSkillDir')}<input value={file.name} placeholder={t('rolesSkillNamePlaceholder')}
@@ -475,8 +530,15 @@ export function RoleEditor({ request, api, teamId, onClose, onSaved }: EditorPro
                   setIndex(Math.max(0, index - 1))
                 }}>{t('rolesRemoveSkillBtn')}</button>
               </div>
-              <textarea aria-label="SKILL.md" rows={14} spellCheck={false} value={file.content}
-                onChange={e => setSkills(skills.map(s => s === file ? { ...s, content: e.target.value } : s))} />
+              <SkillAssetsEditor
+                key={file.sourceName ?? `new-${index}`}
+                skill={file}
+                roleRef={role ? { teamId, roleId: role.id, scope: role.scope } : undefined}
+                api={api}
+                disabled={busy}
+                onChange={next => setSkills(prev => prev.map((item, idx) => (idx === index ? next : item)))}
+                onError={setError}
+              />
             </> : <p className={ui.sub}>{t('mgNoSkills')}</p>}
           </div>
         </fieldset>

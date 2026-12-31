@@ -1063,6 +1063,17 @@ export class TeamCraftEngine {
     }
   }
 
+  async readRoleSkillFile(
+    teamId: string,
+    input: { readonly roleId: string; readonly scope: RoleScope; readonly skillDirName: string; readonly relativePath: string },
+  ) {
+    const team = this.requireTeam(teamId)
+    return this.rolePacks.readRoleSkillFile({
+      ...input,
+      workspacePath: team.workspacePath,
+    })
+  }
+
   private listAssociatedMembersForRole(teamId: string, roleId: string, scope: RoleScope, crossTeamForGlobal: boolean): Member[] {
     if (crossTeamForGlobal && scope === 'global') {
       const associated: Member[] = []
