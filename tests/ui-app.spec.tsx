@@ -1473,7 +1473,7 @@ describe('TeamCraftApp Multi-Project Sidebar & Pages Web UI', () => {
     )
   })
 
-  it('renders Harness icons (without @ prefix), running spinner, and queued bucket count to the left of member row actions', async () => {
+  it('groups member conversations with runtime icons, status labels and independent queue buttons', async () => {
     const base = buildFixtureSnapshot()
     const now = new Date().toISOString()
     const snap: TeamSnapshot = {
@@ -1486,6 +1486,7 @@ describe('TeamCraftApp Multi-Project Sidebar & Pages Web UI', () => {
           displayName: 'Reviewer',
           runtime: 'dsh',
           state: 'idle',
+          lastError: 'stale previous error',
           dmThreadId: 'th-dm-dsh',
         },
         {
@@ -1525,10 +1526,20 @@ describe('TeamCraftApp Multi-Project Sidebar & Pages Web UI', () => {
     const revRow = revActionBtn.closest('div')?.parentElement as HTMLElement
     expect(revRow.querySelector('[data-harness-icon="dsh"]')).toBeTruthy()
     expect(revRow.textContent).not.toContain('@')
-    expect(revRow.querySelector('[data-member-status="rev"]')).toBeNull()
+    const revStatus = within(revRow).getByText('空闲')
+    expect(revStatus).toBeTruthy()
+    // Idle member must not leak stale lastError into its tooltip
+    expect(revStatus.getAttribute('title')).toBe('空闲')
+    expect(within(revRow).queryByRole('status')).toBeNull()
+    expect(revRow.querySelector('[data-queue-count]')).toBeNull()
+    // Member count heading is removed and members live inside the project child tree alongside chats
+    expect(screen.queryByRole('heading', { name: /成员/ })).toBeNull()
+    const projectTree = document.querySelector('[data-project-children="team-1"]') as HTMLElement
+    expect(projectTree.contains(screen.getByRole('button', { name: '项目主对话' }))).toBe(true)
+    expect(projectTree.contains(revRow)).toBe(true)
 
     // 2. Codex running member with 3 queued buckets: has Codex icon, no '@' prefix,
-    //    and status cluster (spinner + numeric pill '3') sits immediately left of '...' anchor
+    //    and status to the left of the menu. Queue access remains separate from opening the conversation.
     const coderActionBtn = screen.getByRole('button', { name: '成员对话操作 coder' })
     const coderActionAnchor = coderActionBtn.parentElement as HTMLElement
     const coderRow = coderActionAnchor.parentElement as HTMLElement
@@ -1537,8 +1548,20 @@ describe('TeamCraftApp Multi-Project Sidebar & Pages Web UI', () => {
     const coderStatus = coderActionAnchor.previousElementSibling as HTMLElement
     expect(coderStatus?.getAttribute('data-member-status')).toBe('coder')
     expect(within(coderStatus).getByRole('status', { name: 'coder 正在执行任务' })).toBeTruthy()
-    const queueBadge = coderStatus.querySelector('[data-queue-count="3"]')
-    expect(queueBadge?.textContent).toBe('3')
+    expect(coderStatus.textContent).toBe('运行中')
+    const queueBadge = within(coderRow).getByRole('button', { name: '排队中：3 个待执行任务桶' })
+    expect(queueBadge.textContent).toBe('排队 3')
+    expect(queueBadge.parentElement?.textContent).toContain('coder')
+    const main = screen.getByRole('button', { name: '项目主对话' })
+    fireEvent.click(queueBadge)
+    const queue = await screen.findByRole('dialog', { name: '待执行任务桶：@coder' })
+    expect(main.getAttribute('aria-current')).toBe('page')
+    fireEvent.click(within(queue).getAllByRole('button', { name: '关闭' })[0]!)
+    // Clicking the status label area of a member row also opens that member's conversation (no dead zone)
+    fireEvent.click(coderStatus)
+    const conversation = within(coderRow).getByRole('button', { name: '开发工程师 coder' })
+    await waitFor(() => expect(conversation.getAttribute('aria-current')).toBe('page'))
+    expect(main.hasAttribute('aria-current')).toBe(false)
 
     // 3. Antigravity running member with 0 queued buckets: has Antigravity icon, spinner, no queue badge
     const agyActionBtn = screen.getByRole('button', { name: '成员对话操作 architect' })
@@ -1549,7 +1572,21 @@ describe('TeamCraftApp Multi-Project Sidebar & Pages Web UI', () => {
     const agyStatus = agyActionAnchor.previousElementSibling as HTMLElement
     expect(agyStatus?.getAttribute('data-member-status')).toBe('architect')
     expect(within(agyStatus).getByRole('status', { name: 'architect 正在执行任务' })).toBeTruthy()
-    expect(agyStatus.querySelector('[data-queue-count]')).toBeNull()
+    expect(agyRow.querySelector('[data-queue-count]')).toBeNull()
+
+    // Directory and selected member details share the sidebar state and indicator.
+    fireEvent.click(screen.getByRole('button', { name: '更多' }))
+    fireEvent.click(screen.getByRole('button', { name: '角色与成员' }))
+    fireEvent.click(await screen.findByRole('button', { name: /成员 \(3\)/ }))
+    const directory = await screen.findByRole('group', { name: '成员' })
+    fireEvent.click(within(directory).getByRole('button', { name: /^@coder ·/ }))
+    const statuses = directory.querySelectorAll('[data-member-status="coder"]')
+    expect(statuses).toHaveLength(2)
+    for (const status of statuses) {
+      expect(status.getAttribute('data-state')).toBe('running')
+      expect(status.className).toBe(coderStatus.className)
+      expect(status.textContent).toBe('运行中')
+    }
   })
 
   it('shows @member quick buttons and mention autocomplete only in Project Main Chat, not in member DM conversations', async () => {
@@ -2871,9 +2908,10 @@ describe('TeamCraftApp Multi-Project Sidebar & Pages Web UI', () => {
     expect(namedBtn.querySelector('[data-member-avatar="bunny"]')).toBeTruthy()
     expect(namedBtn.querySelector('[data-harness-icon="dsh"]')).toBeTruthy()
     expect(within(namedBtn).getByText('产品经理')).toBeTruthy()
-    expect(within(namedBtn).getByText('product')).toBeTruthy()
+    expect(within(namedBtn.parentElement!).getByText('product')).toBeTruthy()
 
     const handleOnlyBtn = screen.getByRole('button', { name: /^coder$/ })
+    expect(handleOnlyBtn.parentElement!.textContent).toBe('coder')
     expect(handleOnlyBtn.querySelector('[data-member-avatar="fox"]')).toBeTruthy()
     expect(handleOnlyBtn.querySelector('[data-harness-icon="codex"]')).toBeTruthy()
 
@@ -3303,5 +3341,137 @@ describe('TeamCraftApp Multi-Project Sidebar & Pages Web UI', () => {
     expect(savedConfig.runtime.options).toBeUndefined()
     expect(savedConfig.skills.roots).toEqual(['./skills', './extra'])
     expect(savedConfig.budget.maxTokensPerDay).toBe(250000)
+  })
+
+  it('defaults inactive projects to collapsed in multi-project sidebar, allows multi-expand, and reveals sticky fuzzy member search after scrolling past 10 members', async () => {
+    const base = buildFixtureSnapshot()
+    const now = new Date().toISOString()
+    const team1 = base.team
+    const team2 = {
+      id: 'team-2',
+      workspaceId: 'ws-2',
+      name: 'Secondary Service',
+      workspacePath: 'F:\\repo-two',
+      createdAt: now,
+    }
+    const manyMembers: TeamSnapshot['members'] = Array.from({ length: 12 }, (_, idx) => {
+      const num = idx + 1
+      return {
+        ...base.members[0]!,
+        id: `member-many-${num}`,
+        handle: `dev-${num}`,
+        displayName: `成员星辰${num}`,
+        state: num === 1 ? 'running' : 'idle',
+        dmThreadId: `th-dm-${num}`,
+      }
+    })
+    const manyThreads: TeamSnapshot['threads'] = [
+      base.threads[0]!,
+      ...manyMembers.map(m => ({
+        id: m.dmThreadId!,
+        teamId: team1.id,
+        kind: 'dm' as const,
+        title: m.handle,
+        participants: ['human', m.id],
+        closed: false,
+        createdAt: now,
+        updatedAt: now,
+      })),
+    ]
+    const snap1: TeamSnapshot = {
+      ...base,
+      team: team1,
+      teams: [team1, team2],
+      members: manyMembers,
+      threads: manyThreads,
+    }
+    const snap2: TeamSnapshot = {
+      ...base,
+      team: team2,
+      teams: [team1, team2],
+      members: [
+        {
+          ...base.members[0]!,
+          id: 'member-t2-1',
+          teamId: team2.id,
+          handle: 'ops',
+          displayName: '运维助手',
+          state: 'running',
+          dmThreadId: 'th-t2-dm-1',
+        },
+      ],
+      threads: [
+        { id: 'th-t2-main', teamId: team2.id, kind: 'main', title: 'Main Stream', participants: [], closed: false, createdAt: now, updatedAt: now },
+        { id: 'th-t2-dm-1', teamId: team2.id, kind: 'dm', title: 'ops', participants: ['human', 'member-t2-1'], closed: false, createdAt: now, updatedAt: now },
+      ],
+    }
+
+    const api = makeMockApi(snap1, {
+      listTeams: async () => [team1, team2],
+      snapshot: async tid => (tid === team2.id ? snap2 : snap1),
+    })
+
+    render(<TeamCraftApp api={api} initialTeamId={team1.id} locale="zh-CN" />)
+
+    // 1. Multi-project default collapse: active project (team-1) is expanded with path shown; team-2 starts collapsed with running signal
+    const card1 = await waitFor(() => {
+      const el = document.querySelector('[data-project-card="team-1"]') as HTMLElement | null
+      expect(el).toBeTruthy()
+      return el!
+    })
+    const card2 = document.querySelector('[data-project-card="team-2"]') as HTMLElement
+    expect(card1.getAttribute('data-collapsed')).toBe('false')
+    expect(card1.getAttribute('data-active')).toBe('true')
+    expect(within(card1).getByText('F:\\repo')).toBeTruthy()
+    expect(card2.getAttribute('data-collapsed')).toBe('true')
+    expect(within(card2).getByRole('status', { name: '「Secondary Service」中有成员正在运行' })).toBeTruthy()
+    expect(within(card2).queryByText('运维助手')).toBeNull()
+
+    // User can manually expand team-2 while keeping team-1 open
+    fireEvent.click(within(card2).getByRole('button', { name: '展开或收起「Secondary Service」的对话列表' }))
+    expect(card2.getAttribute('data-collapsed')).toBe('false')
+    expect(card1.getAttribute('data-collapsed')).toBe('false')
+    expect(within(card2).getByText('运维助手')).toBeTruthy()
+
+    // 2. Member list scroll > 10 members reveals sticky fuzzy search box; scrolling back to top hides it
+    const membersScroll = card1.querySelector('[data-project-members-scroll="team-1"]') as HTMLElement
+    expect(card1.querySelector('[data-project-member-search="team-1"]')).toBeNull()
+
+    // Slight scroll (< 10 members) does not reveal search box
+    Object.defineProperty(membersScroll, 'scrollTop', { value: 100, writable: true, configurable: true })
+    fireEvent.scroll(membersScroll)
+    expect(card1.querySelector('[data-project-member-search="team-1"]')).toBeNull()
+
+    // Scroll past 10 members reveals sticky search box
+    Object.defineProperty(membersScroll, 'scrollTop', { value: 320, writable: true, configurable: true })
+    fireEvent.scroll(membersScroll)
+    const searchInput = within(card1).getByRole('textbox', { name: '搜索「Core Repo Team」中的成员' })
+    expect(searchInput).toBeTruthy()
+
+    // Fuzzy search by member display name ("星12" -> "成员星辰12")
+    fireEvent.change(searchInput, { target: { value: '星12' } })
+    expect(within(membersScroll).getByText('成员星辰12')).toBeTruthy()
+    expect(within(membersScroll).queryByText('成员星辰1')).toBeNull()
+
+    // Fuzzy search by member ID/handle ("dv11" -> "dev-11") and click to open
+    fireEvent.change(searchInput, { target: { value: 'dv11' } })
+    const matchBtn = within(membersScroll).getByRole('button', { name: '成员星辰11 dev-11' })
+    expect(matchBtn).toBeTruthy()
+    fireEvent.click(matchBtn)
+    await waitFor(() => expect(matchBtn.getAttribute('aria-current')).toBe('page'))
+
+    // Cancel filter restores all members; when scrollTop is at top, search box hides
+    Object.defineProperty(membersScroll, 'scrollTop', { value: 0, writable: true, configurable: true })
+    fireEvent.click(within(card1).getByRole('button', { name: '取消筛选' }))
+    expect(within(membersScroll).getByText('成员星辰1')).toBeTruthy()
+    expect(card1.querySelector('[data-project-member-search="team-1"]')).toBeNull()
+
+    // Reveal again without typing, then scroll back to top -> search box disappears
+    Object.defineProperty(membersScroll, 'scrollTop', { value: 340, writable: true, configurable: true })
+    fireEvent.scroll(membersScroll)
+    expect(card1.querySelector('[data-project-member-search="team-1"]')).toBeTruthy()
+    Object.defineProperty(membersScroll, 'scrollTop', { value: 0, writable: true, configurable: true })
+    fireEvent.scroll(membersScroll)
+    expect(card1.querySelector('[data-project-member-search="team-1"]')).toBeNull()
   })
 })

@@ -54,7 +54,7 @@ try {
 }
 
 const cssInjector = cssText
-  ? `if(typeof document!=='undefined'&&!document.getElementById('dsh-team-craft-styles')){var _tcStyle=document.createElement('style');_tcStyle.id='dsh-team-craft-styles';_tcStyle.textContent=${JSON.stringify(cssText)};document.head.appendChild(_tcStyle);}\n`
+  ? `if(typeof document!=='undefined'){var _tcStyle=document.getElementById('dsh-team-craft-styles');if(!_tcStyle){_tcStyle=document.createElement('style');_tcStyle.id='dsh-team-craft-styles';document.head.appendChild(_tcStyle);}_tcStyle.textContent=${JSON.stringify(cssText)};}\n`
   : ''
 
 const rawCjs = await readFile(jsPath, 'utf8')

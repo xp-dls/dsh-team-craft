@@ -1,11 +1,12 @@
-import React, { useEffect, useState, useSyncExternalStore } from 'react'
+import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import type { Member, Team, Thread } from '@magic-agents/dsh-team-craft/shared'
-import { formatMemberState, formatRuntime, formatThreadKind, useI18n } from './i18n.js'
+import { formatThreadKind, useI18n } from './i18n.js'
 import type { TeamCraftDataStore, TeamCraftNavigation } from './navigation.js'
 import { CreateMemberModal } from './CreateMemberModal.js'
 import { EditMemberModal } from './EditMemberModal.js'
-import { MemberAvatar, resolveMemberAvatarId } from './MemberAvatar.js'
+import { ProjectGlyph, ProjectMembersList } from './ProjectSidebarParts.js'
+import ui from './project-sidebar.module.css'
 import { buildMemberColorIndexMap } from './member-colors.js'
 import { findConfirmTaskForMessage } from './pages/StreamPage.js'
 import { CLIENT_HUMAN_ACTOR_ID as HUMAN_ACTOR_ID, type TeamCraftClientApi, type TeamCraftPage } from './types.js'
@@ -124,8 +125,28 @@ export function TeamCraftSidebar({
 
   const [projectsCollapsed, setProjectsCollapsed] = useState(false)
   const [moreNavExpanded, setMoreNavExpanded] = useState(false)
-  const [collapsedProjectIds, setCollapsedProjectIds] = useState<ReadonlySet<string>>(() => new Set())
+  const initializedProjectCollapseRef = useRef(data.teams.length > 0)
+  const [collapsedProjectIds, setCollapsedProjectIds] = useState<ReadonlySet<string>>(() => {
+    if (data.teams.length <= 1) return new Set()
+    const expandedId =
+      nav.activeTeamId && data.teams.some(team => team.id === nav.activeTeamId)
+        ? nav.activeTeamId
+        : data.teams[0]!.id
+    return new Set(data.teams.filter(team => team.id !== expandedId).map(team => team.id))
+  })
   const [createMemberTeamId, setCreateMemberTeamId] = useState<string | null>(null)
+
+  // When multiple projects load asynchronously, expand only the active project initially (users may expand others manually).
+  useEffect(() => {
+    if (initializedProjectCollapseRef.current || data.teams.length === 0) return
+    initializedProjectCollapseRef.current = true
+    if (data.teams.length <= 1) return
+    const expandedId =
+      nav.activeTeamId && data.teams.some(team => team.id === nav.activeTeamId)
+        ? nav.activeTeamId
+        : data.teams[0]!.id
+    setCollapsedProjectIds(new Set(data.teams.filter(team => team.id !== expandedId).map(team => team.id)))
+  }, [data.teams, nav.activeTeamId])
   const [openMenu, setOpenMenu] = useState<OpenDropdownState | null>(null)
   const [actionBusy, setActionBusy] = useState(false)
 
@@ -832,21 +853,48 @@ export function TeamCraftSidebar({
               const allThreads = snap ? sortThreadsMainFirst(snap.threads) : []
               const members = snap?.members ?? []
               const memberColorByHandle = buildMemberColorIndexMap(members)
-              // Show Project Main Chat, active members' Human <-> Member private DMs, and explicit discussion threads.
-              // Hide legacy auto-created task threads and member-to-member DM threads (all teammate chatter belongs in Main Chat;
-              // a member's executed tasks appear inside that member's private conversation).
-              const visibleThreads = allThreads.filter(th => {
-                if (th.kind === 'task') return false
-                if (th.kind !== 'dm') return true
-                const m = resolveMemberForThread(th, members)
-                return m !== undefined && m.state !== 'archived'
+              const chats = allThreads.filter(th => th.kind === 'main' || th.kind === 'discussion')
+              const conversations = allThreads.flatMap(th => {
+                const member = resolveMemberForThread(th, members)
+                return member && member.state !== 'archived' ? [{ th, member }] : []
               })
+              const isCurrent = (th: Thread) =>
+                nav.page === 'conversation' &&
+                !nav.viewingMemberSessionId &&
+                nav.activeTeamId === team.id &&
+                (nav.activeThreadId ? nav.activeThreadId === th.id : th.kind === 'main')
+
+              const attentionCount = (th: Thread) => {
+                if (!snap) return 0
+                const mentions = snap.messages.filter(m =>
+                  m.threadId === th.id && m.author !== HUMAN_ACTOR_ID && m.mentions.includes(HUMAN_ACTOR_ID) &&
+                  !findConfirmTaskForMessage(m, snap.tasks),
+                )
+                const reviews = snap.tasks.filter(task =>
+                  task.status === 'review' && (!task.reviewerMemberId || task.reviewerMemberId === HUMAN_ACTOR_ID) &&
+                  (th.kind === 'main' || task.threadId === th.id),
+                )
+                return mentions.length + reviews.length
+              }
               const isProjectCollapsed = collapsedProjectIds.has(team.id)
+              const isProjectActive = nav.activeTeamId === team.id
+              const hasRunningMember = conversations.some(
+                ({ member }) => member.state === 'running' || member.state === 'waiting_approval',
+              )
+              const projectAttention =
+                chats.reduce((sum, th) => sum + attentionCount(th), 0) +
+                conversations.reduce((sum, { th }) => sum + attentionCount(th), 0)
               const projectMenuId = `project:${team.id}`
               const projectMenuOpen = openMenu?.key === projectMenuId
 
               return (
-                <div key={team.id} className={styles.tcProjectBlock}>
+                <div
+                  key={team.id}
+                  className={styles.tcProjectBlock}
+                  data-project-card={team.id}
+                  data-active={isProjectActive}
+                  data-collapsed={isProjectCollapsed}
+                >
                   <div className={styles.tcProjectHeader}>
                     <button
                       type="button"
@@ -855,13 +903,26 @@ export function TeamCraftSidebar({
                       aria-label={t('sidebarToggleProjectCard', { name: team.name })}
                       title={`${team.name} (${team.workspacePath})`}
                       onClick={() => toggleProjectCollapsed(team.id)}
-                      style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}
                     >
                       <ChevronIcon collapsed={isProjectCollapsed} />
-                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                        📁 {team.name}
-                      </span>
+                      <ProjectGlyph kind="folder" />
+                      <span className={ui.ellipsis}>{team.name}</span>
                     </button>
+                    {isProjectCollapsed && (hasRunningMember || projectAttention > 0) && (
+                      <div className={ui.collapsedSignals}>
+                        {hasRunningMember && (
+                          <span
+                            className={styles.tcRunningSpinner}
+                            role="status"
+                            title={t('sidebarProjectCollapsedActiveAria', { name: team.name })}
+                            aria-label={t('sidebarProjectCollapsedActiveAria', { name: team.name })}
+                          />
+                        )}
+                        {projectAttention > 0 && (
+                          <span className={`${styles.badge} ${styles.badgeWarn}`}>@{projectAttention}</span>
+                        )}
+                      </div>
+                    )}
                     <div className={styles.tcProjectHeaderActions}>
                       <button
                         type="button"
@@ -905,190 +966,55 @@ export function TeamCraftSidebar({
                         {team.workspacePath}
                       </div>
 
-                      <div className={styles.tcThreadList}>
-                        {visibleThreads.map((th, thIdx) => {
-                          const isActive =
-                            nav.page === 'conversation' &&
-                            !nav.viewingMemberSessionId &&
-                            nav.activeTeamId === team.id &&
-                            (nav.activeThreadId ? nav.activeThreadId === th.id : th.kind === 'main')
-
-                          const unhandledHumanMentions = snap
-                            ? snap.messages.filter(
-                                m =>
-                                  m.threadId === th.id &&
-                                  m.author !== HUMAN_ACTOR_ID &&
-                                  m.mentions.includes(HUMAN_ACTOR_ID) &&
-                                  !findConfirmTaskForMessage(m, snap.tasks),
-                              ).length
-                            : 0
-                          const pendingHumanConfirmTasks = snap
-                            ? snap.tasks.filter(
-                                task =>
-                                  task.status === 'review' &&
-                                  (!task.reviewerMemberId || task.reviewerMemberId === HUMAN_ACTOR_ID) &&
-                                  (th.kind === 'main' || task.threadId === th.id),
-                              ).length
-                            : 0
-                          const humanAttentionCount = unhandledHumanMentions + pendingHumanConfirmTasks
-
-                          const member = resolveMemberForThread(th, members)
-                          const prevTh = thIdx > 0 ? visibleThreads[thIdx - 1] : undefined
-                          const showDividerBefore = Boolean(member && prevTh && !resolveMemberForThread(prevTh, members))
-                          const memberToneIdx = member ? memberColorByHandle.get(member.handle.toLowerCase()) : undefined
-                          const label = th.kind === 'main' ? t('sidebarMainChat') : th.title
-                          const hasDistinctDisplayName = Boolean(
-                            member && member.displayName && member.displayName.trim() && member.displayName.trim() !== member.handle,
-                          )
-                          const nonMemberIcon = th.kind === 'main' ? '#' : th.kind === 'dm' ? '@' : '💬'
-                          const threadMenuId = `thread:${team.id}:${th.id}`
-                          const threadMenuOpen = openMenu?.key === threadMenuId
-                          const isMemberActive =
-                            member?.state === 'running' || member?.state === 'waiting_approval'
-                          const isMemberPausedOrError = member?.state === 'paused' || member?.state === 'error'
-                          const pendingQueueCount = member?.pendingQueueCount ?? 0
-
-                          return (
-                            <React.Fragment key={th.id}>
-                              {showDividerBefore && <div className={styles.tcThreadDivider} />}
-                              <div className={styles.tcThreadRow}>
-                                <button
-                                  type="button"
-                                  className={`${styles.tcThreadBtn} ${member ? styles.tcThreadBtnMember : ''} ${isActive ? styles.tcThreadBtnActive : ''}`}
-                                  onClick={() => onOpenConversation(team.id, th.id)}
-                                >
-                                  <span className={styles.tcThreadLabelWrap}>
-                                    {member ? (
-                                      <MemberAvatar
-                                        kind="member"
-                                        avatarId={resolveMemberAvatarId(member, memberToneIdx)}
-                                        runtime={member.runtime}
-                                        size={28}
-                                        toneIdx={memberToneIdx}
-                                        title={formatRuntime(t, member.runtime)}
-                                      />
-                                    ) : (
-                                      <span aria-hidden="true" style={{ flex: 'none' }}>
-                                        {nonMemberIcon}
-                                      </span>
-                                    )}
-                                    {member ? (
-                                      <span className={styles.tcMemberNameStack}>
-                                        <span
-                                          className={styles.tcMemberPrimaryName}
-                                          title={hasDistinctDisplayName ? `${member.displayName} (${member.handle})` : member.handle}
-                                        >
-                                          {hasDistinctDisplayName ? member.displayName : member.handle}
-                                        </span>
-                                        {hasDistinctDisplayName && (
-                                          <span className={styles.tcMemberSecondaryId}>{member.handle}</span>
-                                        )}
-                                      </span>
-                                    ) : (
-                                      <span className={styles.tcThreadTitleText}>
-                                        {label}
-                                        {th.kind !== 'main' && th.kind !== 'dm' && (
-                                          <span className={styles.muted} style={{ marginLeft: 4 }}>
-                                            [{formatThreadKind(t, th.kind)}]
-                                          </span>
-                                        )}
-                                      </span>
-                                    )}
-                                  </span>
-                                  {humanAttentionCount > 0 && (
-                                    <span className={`${styles.badge} ${styles.badgeWarn}`}>@{humanAttentionCount}</span>
-                                  )}
-                                </button>
-                              {member && (isMemberActive || isMemberPausedOrError || pendingQueueCount > 0) && (
-                                <div className={styles.tcThreadStatusCluster} data-member-status={member.handle}>
-                                  {isMemberActive && (
-                                    <span
-                                      role="status"
-                                      className={`${styles.tcRunningSpinner} ${
-                                        member.state === 'waiting_approval' ? styles.tcRunningSpinnerWaiting : ''
-                                      }`}
-                                      title={
-                                        member.state === 'waiting_approval'
-                                          ? t('sidebarMemberWaitingApprovalAria', { handle: member.handle })
-                                          : t('sidebarMemberRunningAria', { handle: member.handle })
-                                      }
-                                      aria-label={
-                                        member.state === 'waiting_approval'
-                                          ? t('sidebarMemberWaitingApprovalAria', { handle: member.handle })
-                                          : t('sidebarMemberRunningAria', { handle: member.handle })
-                                      }
-                                    />
-                                  )}
-                                  {isMemberPausedOrError && (
-                                    <span
-                                      className={`${styles.tcPausedHintBadge} ${
-                                        member.state === 'error' ? styles.tcErrorHintBadge : ''
-                                      }`}
-                                      title={
-                                        member.state === 'error'
-                                          ? member.lastError
-                                            ? t('sidebarMemberErrorReasonTooltip', { reason: member.lastError })
-                                            : formatMemberState(t, member.state)
-                                          : member.lastError
-                                            ? t('sidebarMemberPausedReasonTooltip', { reason: member.lastError })
-                                            : t('sidebarMemberPausedTooltip')
-                                      }
-                                    >
-                                      {formatMemberState(t, member.state)}
-                                    </span>
-                                  )}
-                                  {pendingQueueCount > 0 && (
-                                    <button
-                                      type="button"
-                                      className={styles.tcQueueCountBadge}
-                                      data-queue-count={pendingQueueCount}
-                                      title={t('sidebarPendingQueueTitle', { count: pendingQueueCount })}
-                                      aria-label={t('sidebarPendingQueueTitle', { count: pendingQueueCount })}
-                                      onClick={e => {
-                                        e.stopPropagation()
-                                        setInspectingQueueMember({ teamId: team.id, memberId: member.id })
-                                      }}
-                                    >
-                                      {pendingQueueCount}
-                                    </button>
-                                  )}
-                                </div>
-                              )}
-                              {member && (
-                                <div className={styles.tcActionAnchor} data-tc-dropdown="">
-                                  <button
-                                    type="button"
-                                    className={`${styles.tcThreadMoreBtn} ${threadMenuOpen ? styles.tcThreadMoreBtnOpen : ''}`}
-                                    title={t('memberThreadMenuAria', { handle: member.handle })}
-                                    aria-label={t('memberThreadMenuAria', { handle: member.handle })}
-                                    aria-expanded={threadMenuOpen}
-                                    aria-haspopup="menu"
-                                    disabled={actionBusy}
-                                    onClick={e => {
-                                      e.stopPropagation()
-                                      if (threadMenuOpen) {
-                                        setOpenMenu(null)
-                                      } else {
-                                        const anchor = computeMenuAnchor(e.currentTarget, 184)
-                                        setOpenMenu({
-                                          key: threadMenuId,
-                                          ...anchor,
-                                          kind: 'member',
-                                          teamId: team.id,
-                                          threadId: th.id,
-                                          member,
-                                        })
-                                      }
-                                    }}
-                                  >
-                                    <MoreIcon />
-                                  </button>
-                                </div>
-                              )}
-                              </div>
-                            </React.Fragment>
-                          )
-                        })}
+                      <div className={ui.tree} data-project-children={team.id}>
+                        <div className={ui.chats}>
+                          {chats.map(th => {
+                            const label = th.kind === 'main' ? t('sidebarMainChat') : th.title
+                            const attention = attentionCount(th)
+                            return (
+                              <button key={th.id} type="button" className={ui.chat} title={label}
+                                aria-current={isCurrent(th) ? 'page' : undefined}
+                                onClick={() => onOpenConversation(team.id, th.id)}>
+                                <ProjectGlyph kind="chat" />
+                                <span className={ui.ellipsis}>
+                                  {label}
+                                  {th.kind !== 'main' && <span className={styles.muted}> [{formatThreadKind(t, th.kind)}]</span>}
+                                </span>
+                                {attention > 0 && <span className={`${styles.badge} ${styles.badgeWarn}`}>@{attention}</span>}
+                              </button>
+                            )
+                          })}
+                        </div>
+                        {conversations.length > 0 && (
+                          <ProjectMembersList
+                            teamId={team.id}
+                            teamName={team.name}
+                            conversations={conversations}
+                            memberColorByHandle={memberColorByHandle}
+                            isCurrent={isCurrent}
+                            attentionCount={attentionCount}
+                            openMenuKey={openMenu?.key}
+                            actionBusy={actionBusy}
+                            onOpenConversation={onOpenConversation}
+                            onInspectQueue={(tid, mid) => setInspectingQueueMember({ teamId: tid, memberId: mid })}
+                            onToggleMemberMenu={(trigger, tid, threadId, member, menuKey) => {
+                              if (openMenu?.key === menuKey) {
+                                setOpenMenu(null)
+                              } else {
+                                const anchor = computeMenuAnchor(trigger, 184)
+                                setOpenMenu({
+                                  key: menuKey,
+                                  ...anchor,
+                                  kind: 'member',
+                                  teamId: tid,
+                                  threadId,
+                                  member,
+                                })
+                              }
+                            }}
+                            onScrollList={() => openMenu && setOpenMenu(null)}
+                          />
+                        )}
                       </div>
                     </>
                   )}

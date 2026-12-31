@@ -30,6 +30,7 @@ import { EditMemberModal } from '../EditMemberModal.js'
 import { ModelOverrideDropdown, ReasoningEffortSelect } from '../ModelOverrideDropdown.js'
 import { Directory, Drawer, Icon, useDirectoryFilter } from '../Management.js'
 import ui from '../management.module.css'
+import { MemberStatus } from '../MemberStatus.js'
 import styles from '../styles.module.css'
 
 export interface MembersPageProps {
@@ -313,9 +314,6 @@ export function MembersPage({ tabs, snapshot, api, onRefresh, onDrawerOpenChange
     return <MemberAvatar kind="member" avatarId={resolveMemberAvatarId(m, toneIdx)}
       runtime={m.runtime} size={size} toneIdx={toneIdx} />
   }
-  const state = (m: Member) => (
-    <span className={ui.state} data-state={m.state} title={m.lastError}>{formatMemberState(t, m.state)}</span>
-  )
   const scope = (m: Member) => t(m.memberScope === 'global' ? 'memberScopeGlobal' : 'memberScopeProject')
   const role = selected && lookupRole(selected)
   const limit = role?.config.budget.maxTokensPerDay
@@ -342,7 +340,7 @@ export function MembersPage({ tabs, snapshot, api, onRefresh, onDrawerOpenChange
               <span className={ui.info}>
                 <span className={ui.between}>
                   <span className={ui.ellipsis}><strong>{m.displayName || m.handle}</strong>　@{m.handle}</span>
-                  {state(m)}
+                  <MemberStatus member={m} />
                 </span>
                 <span className={ui.ellipsis}>
                   {lookupRole(m)?.config.name || m.roleId} · {formatScope(t, m.roleScope)} · {formatRuntime(t, m.runtime)}
@@ -374,7 +372,7 @@ export function MembersPage({ tabs, snapshot, api, onRefresh, onDrawerOpenChange
                       await api.renameMember({ ...memberRef, displayName })
                       await onRefresh()
                     }} />
-                    {state(selected)}
+                    <MemberStatus member={selected} />
                   </div>
                   <span className={ui.sub}>@{selected.handle} · {scope(selected)}</span>
                 </div>

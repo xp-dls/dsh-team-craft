@@ -1,0 +1,245 @@
+.glyph {
+  display: block;
+  flex: none;
+}
+
+.ellipsis {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Unified project child rail enclosing both project chats and project members. */
+.tree {
+  margin: 0 2px 6px 9px;
+  padding-left: 8px;
+  border-left: 1px solid var(--tc-line);
+}
+
+.chats {
+  display: flex;
+  flex-direction: column;
+}
+
+.chat, .memberLink, .queue {
+  border: 0;
+  background: transparent;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.chat:focus-visible, .queue:focus-visible {
+  outline: 2px solid var(--tc-blue);
+  outline-offset: 1px;
+}
+
+.chat, .member {
+  display: flex;
+  align-items: center;
+  border-radius: 7px;
+}
+
+.chat {
+  width: 100%;
+  min-height: 31px;
+  padding: 5px 8px;
+  gap: 9px;
+  font-weight: 500;
+  color: var(--tc-secondary);
+}
+
+.chat + .chat { margin-top: 2px; }
+.chat .ellipsis { flex: 1; }
+
+.chat:hover, .member:hover {
+  background: var(--dsw-alias-interactive-bg-hover, rgb(128 128 128 / 10%));
+}
+
+.chat[aria-current], .member[data-active=true] {
+  background: rgb(72 139 255 / 11%);
+}
+
+.chat[aria-current], .memberLink[aria-current] {
+  color: var(--tc-blue);
+  font-weight: 600;
+}
+
+.collapsedSignals {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+  margin-right: 2px;
+}
+
+.members {
+  position: relative;
+  border-top: 1px solid color-mix(in srgb, var(--tc-line) 75%, transparent);
+  margin-top: 6px;
+  padding-top: 6px;
+  /* Default viewport height fits 5 member rows; extra members scroll inside the project card. */
+  max-height: 266px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  overscroll-behavior: contain;
+}
+
+.memberSearch {
+  position: sticky;
+  top: 0;
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 7px;
+  margin: 0 2px 6px 0;
+  border-radius: 7px;
+  border: 1px solid color-mix(in srgb, var(--tc-blue) 38%, var(--tc-line));
+  background: var(--dsw-alias-bg-layer-1, #ffffff);
+  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.1);
+}
+
+.searchIcon {
+  flex: none;
+  color: var(--tc-muted);
+}
+
+.memberSearchInput {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: var(--dsw-alias-label-primary, #1f2328);
+  font: inherit;
+  font-size: 12px;
+  line-height: 18px;
+  outline: none;
+  padding: 0;
+}
+
+.memberSearchInput::placeholder {
+  color: var(--tc-muted);
+}
+
+.memberSearchClear {
+  flex: none;
+  border: 0;
+  border-radius: 5px;
+  padding: 1px 6px;
+  background: rgb(48 150 255 / 14%);
+  color: var(--tc-blue);
+  font: inherit;
+  font-size: 11px;
+  line-height: 17px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.memberSearchClear:hover {
+  background: rgb(48 150 255 / 24%);
+}
+
+.memberSearchClear:focus-visible {
+  outline: 2px solid var(--tc-blue);
+  outline-offset: 1px;
+}
+
+.memberSearchEmpty {
+  padding: 14px 8px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--tc-muted);
+}
+
+.member {
+  padding: 6px 4px 6px 6px;
+  gap: 7px;
+  min-height: 38px;
+  cursor: pointer;
+}
+
+.member:has(.memberLink:focus-visible) {
+  outline: 2px solid var(--tc-blue);
+  outline-offset: -1px;
+}
+
+.memberLink:focus-visible {
+  outline: none;
+}
+
+.member + .member { margin-top: 2px; }
+.identity {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  padding-left: 44px;
+  min-height: 38px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
+
+.avatar {
+  display: flex;
+  position: absolute;
+  left: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 1;
+}
+
+.memberLink {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  padding: 0;
+  line-height: 19px;
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary, #1f2328);
+}
+
+/* Extend the conversation target across the handle without nesting the queue button. */
+.memberLink::after {
+  content: '';
+  position: absolute;
+  inset: -4px 0;
+}
+
+.metadata {
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  min-width: 0;
+  gap: 6px;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--tc-muted);
+}
+
+.queue {
+  position: relative;
+  flex: none;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: rgb(48 150 255 / 15%);
+  color: var(--tc-blue);
+  font-size: 11px;
+  line-height: 17px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.queue:hover { background: rgb(48 150 255 / 26%); }
+
+@container (max-width: 260px) {
+  .tree { margin-left: 6px; padding-left: 5px; }
+  .member { padding-inline: 4px 1px; gap: 4px; }
+  .identity { padding-left: 42px; }
+  .metadata { gap: 4px; }
+  .queue { padding-inline: 4px; }
+  .member [data-member-status] { max-width: 36%; white-space: normal; }
+}
