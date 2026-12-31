@@ -2,7 +2,10 @@ import React, { useEffect, useRef, useState } from 'react'
 import type { RolePackSkillSaveItem, RoleScope } from '@magic-agents/dsh-team-craft/shared'
 import type { TeamCraftClientApi } from '../types.js'
 import { useI18n } from '../i18n.js'
+import { Icon } from '../Management.js'
 import ui from '../management.module.css'
+import { ENTRY, folderPaths, parentPath, SkillDialog, SkillMenu, SkillText, SkillWorkspace } from './SkillWorkspace.js'
+import css from './role-skills.module.css'
 
 export const CLIENT_SKILL_MAX_FILE_BYTES = 5 * 1024 * 1024
 export const CLIENT_SKILL_MAX_TOTAL_BYTES = 20 * 1024 * 1024
@@ -37,6 +40,7 @@ export interface EditableSkillAsset {
   readonly sizeBytes: number
   readonly isText: boolean
   readonly source: 'existing' | 'upserted'
+  readonly wasOnDisk?: boolean
   readonly encoding?: 'utf8' | 'base64'
   readonly content?: string
 }
@@ -44,9 +48,14 @@ export interface EditableSkillAsset {
 export interface EditableSkill {
   readonly name: string
   readonly sourceName?: string
+  readonly entryModified?: boolean
   readonly content: string
   readonly assets: readonly EditableSkillAsset[]
   readonly deletedPaths: readonly string[]
+}
+
+function isReservedName(name: string) {
+  return /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(name)
 }
 
 export function normalizeClientAssetPath(raw: string): string | null {
@@ -59,7 +68,7 @@ export function normalizeClientAssetPath(raw: string): string | null {
     }
   }
   const joined = segments.join('/')
-  if (joined.toLowerCase() === 'skill.md') return null
+  if (segments[0]!.toLowerCase() === 'skill.md' || segments.some(isReservedName)) return null
   return joined
 }
 
@@ -106,10 +115,12 @@ function readFileBytes(file: File): Promise<Uint8Array> {
   })
 }
 
+class SkillAssetSizeError extends Error {}
+
 export async function readBrowserFileAsAsset(file: File, relativePath: string): Promise<EditableSkillAsset> {
   const bytes = await readFileBytes(file)
   if (bytes.byteLength > CLIENT_SKILL_MAX_FILE_BYTES) {
-    throw new Error(`${relativePath} (${formatBytes(bytes.byteLength)})`)
+    throw new SkillAssetSizeError(`${relativePath} (${formatBytes(bytes.byteLength)})`)
   }
   const hasNullByte = bytes.includes(0)
   const canEditAsText =
@@ -160,11 +171,14 @@ export function toRolePackSkillSaveItem(skill: EditableSkill): RolePackSkillSave
 }
 
 export function sanitizeImportedSkillDirName(raw: string, existingNames: readonly string[]): string {
-  const base = raw
+  const sanitized = raw
     .trim()
     .toLowerCase()
     .replace(/[^a-z0-9_-]+/g, '-')
+    .replace(/-+/g, '-')
+    .slice(0, 90)
     .replace(/^-+|-+$/g, '') || 'imported-skill'
+  const base = isReservedName(sanitized) ? 'tc-' + sanitized : sanitized
   const used = new Set(existingNames.map(n => n.trim().toLowerCase()))
   if (!used.has(base)) return base
   let i = 2
@@ -213,402 +227,326 @@ export async function importSkillDirectoryFiles(
   return {
     name: skillName,
     content:
-      skillMdContent ??
-      `---\nname: ${skillName}\ndescription: Imported role skill\n---\n\n# Steps\n`,
+      skillMdContent?.trim()
+        ? skillMdContent
+        : `---\nname: ${skillName}\ndescription: Imported role skill\n---\n\n# Steps\n`,
     assets,
     deletedPaths: [],
   }
 }
 
 interface SkillAssetsEditorProps {
-  readonly skill: EditableSkill
-  readonly roleRef?: { readonly teamId: string; readonly roleId: string; readonly scope: RoleScope }
-  readonly api: TeamCraftClientApi
-  readonly disabled: boolean
-  readonly onChange: (next: EditableSkill) => void
-  readonly onError: (message: string) => void
+  skills: EditableSkill[]
+  index: number
+  startAdding: boolean
+  inherit: boolean
+  onInherit: (value: boolean) => void
+  onSelect: (index: number) => void
+  roleRef?: { teamId: string; roleId: string; scope: RoleScope }
+  api: TeamCraftClientApi
+  disabled: boolean
+  onChange: (next: EditableSkill[]) => void
+  onError: (message: string) => void
+  onPendingChange: (pending: boolean) => void
+}
+
+type Action = { kind: 'add' | 'rename' | 'remove' | 'delete' | 'create' }
+  | { kind: 'import' | 'files' | 'folder'; files: File[] }
+
+function AssetContent({ skill, asset, cache, api, roleRef, onEdit }: {
+  skill: EditableSkill
+  asset?: EditableSkillAsset
+  cache: WeakMap<EditableSkillAsset, string>
+  api: TeamCraftClientApi
+  roleRef: SkillAssetsEditorProps['roleRef']
+  onEdit: (text: string) => void
+}) {
+  const { t } = useI18n()
+  const [loaded, setLoaded] = useState(() => asset && cache.get(asset))
+  const [error, setError] = useState('')
+  const [attempt, setAttempt] = useState(0)
+  const dir = skill.sourceName ?? skill.name
+  const { teamId, roleId, scope } = roleRef ?? {}
+  const path = asset?.relativePath ?? ENTRY
+  const read = asset?.isText && asset.content === undefined
+  useEffect(() => {
+    if (!read || !asset || loaded !== undefined || !teamId || !roleId || !scope || !api.readRoleSkillFile) return
+    let stale = false
+    setError('')
+    void api.readRoleSkillFile({ teamId, roleId, scope, skillDirName: dir, relativePath: path })
+      .then(result => {
+        if (stale) return
+        cache.set(asset, result.content)
+        setLoaded(result.content)
+      })
+      .catch(err => { if (!stale) setError(String(err)) })
+    return () => { stale = true }
+  }, [read, asset, loaded, api, cache, teamId, roleId, scope, dir, path, attempt])
+
+  if (asset && !asset.isText) {
+    return <div className={css.empty}><Icon name="file" /><strong>{path}</strong>
+      {t('skillBinaryFileHint', { size: formatBytes(asset.sizeBytes) })}</div>
+  }
+  if (read && (error || !roleRef || !api.readRoleSkillFile)) {
+    return <div className={css.empty} role="alert">{error || t('skillReadError')}
+      {error && <button type="button" onClick={() => setAttempt(attempt + 1)}>{t('retry')}</button>}</div>
+  }
+  const value = asset ? asset.content ?? loaded : skill.content
+  if (value === undefined) return <div className={css.empty}>{t('mgLoading')}</div>
+  return <SkillText path={path} text={value} onChange={onEdit}
+    modified={asset ? asset.source === 'upserted' : !!skill.entryModified} />
 }
 
 export function SkillAssetsEditor({
-  skill,
-  roleRef,
-  api,
-  disabled,
-  onChange,
-  onError,
+  skills, index, startAdding, onSelect, roleRef, api, disabled, onChange, onError, onPendingChange, inherit, onInherit,
 }: SkillAssetsEditorProps) {
   const { t } = useI18n()
-  const [activePath, setActivePath] = useState<string>('SKILL.md')
-  const [prefix, setPrefix] = useState('')
-  const [addingFile, setAddingFile] = useState(false)
-  const [newFilePath, setNewFilePath] = useState('')
-  const [loadingPath, setLoadingPath] = useState<string | null>(null)
-  const [loadedTexts, setLoadedTexts] = useState<Readonly<Record<string, string>>>({})
-  const loadedTextsRef = useRef<Readonly<Record<string, string>>>(loadedTexts)
-  loadedTextsRef.current = loadedTexts
-  const fileInputRef = useRef<HTMLInputElement | null>(null)
-  const folderInputRef = useRef<HTMLInputElement | null>(null)
-  const onErrorRef = useRef(onError)
-  useEffect(() => {
-    onErrorRef.current = onError
-  }, [onError])
+  // Replacing an asset changes its identity and invalidates its cached text.
+  const [cache] = useState(() => new WeakMap<EditableSkillAsset, string>())
+  const [activePaths, setActivePaths] = useState<string[]>([])
+  const [action, setAction] = useState<Action | null>(startAdding ? { kind: 'add' } : null)
+  const [value, setValue] = useState('')
+  const [target, setTarget] = useState('')
+  const [replace, setReplace] = useState(false)
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+  const importInput = useRef<HTMLInputElement>(null)
+  const fileInput = useRef<HTMLInputElement>(null)
+  const folderInput = useRef<HTMLInputElement>(null)
+  const skill = skills[index]
+  const asset = skill?.assets.find(item => item.relativePath === activePaths[index])
+  const active = asset?.relativePath ?? ENTRY
+  const paths = skill?.assets.map(a => a.relativePath) ?? []
+  const folders = folderPaths(paths)
+  const modified = new Set(skill?.assets.filter(a => a.source === 'upserted').map(a => a.relativePath))
+  if (skill?.entryModified) modified.add(ENTRY)
+  const prefix = target === '/' ? value.trim() : target
+  const upload = action?.kind === 'files' || action?.kind === 'folder'
+  const selected = action && 'files' in action ? action.files : []
+  const root = selected[0]?.webkitRelativePath?.split('/')[0] || selected[0]?.name
+  const titles = {
+    add: t('mgNewSkill'), rename: t('skillRename'), remove: t('skillRemove'), delete: t('skillDeleteFileBtn'),
+    create: t('skillNewFileBtn'), import: t('skillImportFolderBtn'), files: t('skillUploadFilesBtn'), folder: t('skillUploadFolderBtn'),
+  }
+  const submits = { ...titles, add: t('skillCreate'), create: t('skillCreateFile'), files: t('skillAddFiles'), folder: t('skillAddFiles') }
+  useEffect(() => { onPendingChange(!!action) }, [action, onPendingChange])
 
-  const activeAsset = activePath === 'SKILL.md'
-    ? undefined
-    : skill.assets.find(a => a.relativePath === activePath)
-
-  const roleTeamId = roleRef?.teamId
-  const roleId = roleRef?.roleId
-  const roleScope = roleRef?.scope
-  const activeRelPath = activeAsset?.relativePath
-  const activeIsText = activeAsset?.isText
-  const activeSource = activeAsset?.source
-  const activeHasContent = activeAsset?.content !== undefined
-
-  useEffect(() => {
-    if (activePath !== 'SKILL.md' && !skill.assets.some(a => a.relativePath === activePath)) {
-      setActivePath('SKILL.md')
-    }
-  }, [activePath, skill.assets])
-
-  useEffect(() => {
-    if (!activeRelPath || !activeIsText || activeSource !== 'existing') return
-    if (activeHasContent || loadedTextsRef.current[activeRelPath] !== undefined) return
-    if (!roleTeamId || !roleId || !roleScope || !api.readRoleSkillFile) return
-    const targetPath = activeRelPath
-    let stale = false
-    setLoadingPath(targetPath)
-    onErrorRef.current('')
-    void api
-      .readRoleSkillFile({
-        teamId: roleTeamId,
-        roleId,
-        scope: roleScope,
-        skillDirName: skill.sourceName || skill.name,
-        relativePath: targetPath,
-      })
-      .then(res => {
-        if (!stale) {
-          setLoadedTexts(prev => ({ ...prev, [targetPath]: res.content }))
-          setLoadingPath(prev => (prev === targetPath ? null : prev))
-        }
-      })
-      .catch(err => {
-        if (!stale) {
-          onErrorRef.current(err instanceof Error ? err.message : String(err))
-          setLoadingPath(prev => (prev === targetPath ? null : prev))
-        }
-      })
-    return () => {
-      stale = true
-    }
-  }, [activeHasContent, activeIsText, activeRelPath, activeSource, api, roleId, roleScope, roleTeamId, skill.name, skill.sourceName])
-
-  const mergeUploadedFiles = async (fileList: FileList | readonly File[], preserveFolderRoot: boolean) => {
-    const rawFiles = Array.from(fileList)
-    if (!rawFiles.length) return
+  function selectPath(path: string) {
+    setActivePaths(previous => {
+      const next = previous.slice()
+      next[index] = path
+      return next
+    })
+  }
+  function show(next: Action) {
+    const dir = parentPath(active)
+    setValue(next.kind === 'rename' ? skill!.name : next.kind === 'create' && dir ? dir + '/' : '')
+    setTarget(dir)
+    setReplace(false)
+    setError('')
     onError('')
-    const cleanPrefix = prefix.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')
-    const map = new Map<string, EditableSkillAsset>(skill.assets.map(a => [a.relativePath, a]))
-    const nextDeleted = new Set(skill.deletedPaths)
-    let firstAddedPath: string | undefined
+    setAction(next)
+  }
+  function clearFileInputs() {
+    if (importInput.current) importInput.current.value = ''
+    if (fileInput.current) fileInput.current.value = ''
+    if (folderInput.current) folderInput.current.value = ''
+  }
+  function closeAction() {
+    setAction(null)
+    clearFileInputs()
+  }
+  function pickFiles(kind: 'import' | 'folder' | 'files', input: HTMLInputElement) {
+    const files = Array.from(input.files ?? [])
+    if (files.length) show({ kind, files })
+    else input.value = ''
+  }
+  function update(next: EditableSkill) {
+    onChange(skills.map((item, i) => i === index ? next : item))
+  }
+  function append(next: EditableSkill) {
+    onChange([...skills, { ...next, entryModified: true }])
+    onSelect(skills.length)
+  }
+  function edit(text: string) {
+    if (!skill) return
+    if (!asset) return update({ ...skill, content: text, entryModified: true })
+    const sizeBytes = new TextEncoder().encode(text).length
+    update({ ...skill, assets: skill.assets.map(item => item === asset ? {
+      ...item, sizeBytes, content: text, encoding: 'utf8', source: 'upserted',
+      wasOnDisk: item.source === 'existing' || item.wasOnDisk,
+    } : item) })
+  }
 
+  async function addFiles(files: File[], create: boolean) {
+    if (!skill) return
+    const map = new Map(skill.assets.map(item => [item.relativePath.toLowerCase(), item]))
+    const added = new Set<string>()
+    let first = ''
+    if (target === '/' && !create && !prefix) throw new Error(t('skillAssetInvalidPath', { path: '—' }))
+    const items = create ? [{ path: value.trim(), file: undefined }] : files.map(file => {
+      const name = action?.kind === 'folder' ? file.webkitRelativePath || file.name : file.name
+      return { path: prefix ? prefix + '/' + name : name, file }
+    })
+    for (const item of items) {
+      if (isIgnoredRelativePath(item.path) && !create) continue
+      const path = normalizeClientAssetPath(item.path)
+      if (!path || isIgnoredRelativePath(path)) throw new Error(t('skillAssetInvalidPath', { path: item.path || '—' }))
+      const key = path.toLowerCase()
+      const old = map.get(key)
+      if (added.has(key) || (old && (create || !replace)) ||
+        [...map.keys()].some(k => k.startsWith(key + '/') || key.startsWith(k + '/'))) {
+        throw new Error(t('skillConflict', { path }))
+      }
+      const relativePath = old?.relativePath ?? skill.deletedPaths.find(p => p.toLowerCase() === key) ?? path
+      const next: EditableSkillAsset = item.file ? await readBrowserFileAsAsset(item.file, relativePath) : {
+        relativePath, sizeBytes: 0, isText: true, source: 'upserted', encoding: 'utf8', content: '',
+      }
+      const wasOnDisk = old?.source === 'existing' || old?.wasOnDisk || skill.deletedPaths.includes(relativePath)
+      map.set(key, { ...next, wasOnDisk })
+      if (map.size > CLIENT_SKILL_MAX_FILES_PER_SKILL) throw new Error(t('skillAssetTooMany', { max: CLIENT_SKILL_MAX_FILES_PER_SKILL }))
+      const total = [...map.values()].reduce((sum, a) => sum + (a.source === 'upserted' ? a.sizeBytes : 0), 0)
+      if (total > CLIENT_SKILL_MAX_TOTAL_BYTES) throw new Error(t('skillAssetTooLarge', { max: formatBytes(CLIENT_SKILL_MAX_TOTAL_BYTES) }))
+      added.add(key)
+      first ||= relativePath
+    }
+    if (!first) throw new Error(t('skillNoFiles'))
+    update({ ...skill, assets: [...map.values()].sort((a, b) => a.relativePath.localeCompare(b.relativePath)),
+      deletedPaths: skill.deletedPaths.filter(p => !added.has(p.toLowerCase())) })
+    selectPath(first)
+  }
+
+  async function apply() {
+    if (!action || busy || disabled) return
+    setError('')
+    setBusy(true)
     try {
-      for (const file of rawFiles) {
-        const rawRel = (file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name
-        const normalizedRaw = rawRel.replace(/\\/g, '/')
-        const relInside = preserveFolderRoot ? normalizedRaw : file.name
-        if (!relInside || isIgnoredRelativePath(relInside)) continue
-        const combined = cleanPrefix ? `${cleanPrefix}/${relInside}` : relInside
-        const cleanPath = normalizeClientAssetPath(combined)
-        if (!cleanPath) {
-          onError(t('skillAssetInvalidPath', { path: combined }))
-          continue
-        }
-        const asset = await readBrowserFileAsAsset(file, cleanPath)
-        map.set(cleanPath, asset)
-        nextDeleted.delete(cleanPath)
-        if (!firstAddedPath) firstAddedPath = cleanPath
-      }
-
-      const nextAssets = [...map.values()].sort((a, b) => a.relativePath.localeCompare(b.relativePath))
-      if (nextAssets.length > CLIENT_SKILL_MAX_FILES_PER_SKILL) {
-        onError(t('skillAssetTooMany', { max: CLIENT_SKILL_MAX_FILES_PER_SKILL }))
-        return
-      }
-      const totalUpserts = nextAssets
-        .filter(a => a.source === 'upserted')
-        .reduce((sum, a) => sum + a.sizeBytes, 0)
-      if (totalUpserts > CLIENT_SKILL_MAX_TOTAL_BYTES) {
-        onError(t('skillAssetTooLarge', { max: formatBytes(CLIENT_SKILL_MAX_TOTAL_BYTES) }))
-        return
-      }
-      onChange({ ...skill, assets: nextAssets, deletedPaths: [...nextDeleted] })
-      if (firstAddedPath) setActivePath(firstAddedPath)
-    } catch (err) {
-      onError(t('skillAssetTooLarge', { max: formatBytes(CLIENT_SKILL_MAX_FILE_BYTES) }) + (err instanceof Error ? ` (${err.message})` : ''))
-    }
-  }
-
-  const createTextFile = () => {
-    const combined = prefix.trim()
-      ? `${prefix.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')}/${newFilePath.trim()}`
-      : newFilePath.trim()
-    const cleanPath = normalizeClientAssetPath(combined)
-    if (!cleanPath) {
-      onError(t('skillAssetInvalidPath', { path: combined || '—' }))
-      return
-    }
-    const existing = skill.assets.find(a => a.relativePath.toLowerCase() === cleanPath.toLowerCase())
-    if (existing) {
-      setActivePath(existing.relativePath)
-      setAddingFile(false)
-      setNewFilePath('')
-      return
-    }
-    if (skill.assets.length >= CLIENT_SKILL_MAX_FILES_PER_SKILL) {
-      onError(t('skillAssetTooMany', { max: CLIENT_SKILL_MAX_FILES_PER_SKILL }))
-      return
-    }
-    const created: EditableSkillAsset = {
-      relativePath: cleanPath,
-      sizeBytes: 0,
-      isText: true,
-      source: 'upserted',
-      encoding: 'utf8',
-      content: '',
-    }
-    const nextAssets = [...skill.assets, created].sort((a, b) => a.relativePath.localeCompare(b.relativePath))
-    const nextDeleted = skill.deletedPaths.filter(p => p !== cleanPath)
-    onError('')
-    onChange({ ...skill, assets: nextAssets, deletedPaths: nextDeleted })
-    setActivePath(cleanPath)
-    setAddingFile(false)
-    setNewFilePath('')
-  }
-
-  const removeAsset = (relPath: string) => {
-    const target = skill.assets.find(a => a.relativePath === relPath)
-    if (!target) return
-    const nextAssets = skill.assets.filter(a => a.relativePath !== relPath)
-    const nextDeleted =
-      target.source === 'existing' && !skill.deletedPaths.includes(relPath)
-        ? [...skill.deletedPaths, relPath]
-        : skill.deletedPaths
-    onChange({ ...skill, assets: nextAssets, deletedPaths: nextDeleted })
-    if (activePath === relPath) setActivePath('SKILL.md')
-  }
-
-  const updateActiveTextContent = (nextText: string) => {
-    if (!activeAsset) return
-    const bytes = new TextEncoder().encode(nextText).byteLength
-    const nextAssets = skill.assets.map(a =>
-      a.relativePath === activeAsset.relativePath
-        ? {
-            ...a,
-            source: 'upserted' as const,
-            encoding: 'utf8' as const,
-            isText: true,
-            sizeBytes: bytes,
-            content: nextText,
+      const name = value.trim()
+      switch (action.kind) {
+        case 'add':
+        case 'rename':
+          if (!/^[a-zA-Z0-9_](?:[a-zA-Z0-9._-]{0,94}[a-zA-Z0-9_])?$/.test(name) || name.includes('--') || isReservedName(name) ||
+              skills.some((s, i) => (action.kind === 'add' || i !== index) && s.name.toLowerCase() === name.toLowerCase())) {
+            return setError(t('skillNameError'))
           }
-        : a,
-    )
-    onChange({ ...skill, assets: nextAssets })
+          if (action.kind === 'rename') update({ ...skill!, name })
+          else append({ name, content: '---\nname: ' + name + '\ndescription: Custom role skill\n---\n\n# Steps\n', assets: [], deletedPaths: [] })
+          break
+        case 'import':
+          append(await importSkillDirectoryFiles(action.files, skills.map(s => s.name)))
+          break
+        case 'remove':
+          onChange(skills.filter((_, i) => i !== index))
+          setActivePaths(previous => { const next = previous.slice(); next.splice(index, 1); return next })
+          onSelect(Math.max(0, index - 1))
+          break
+        case 'delete':
+          if (!skill || !asset) return
+          update({ ...skill, assets: skill.assets.filter(item => item !== asset),
+            deletedPaths: asset.source === 'existing' || asset.wasOnDisk ? [...skill.deletedPaths, active] : skill.deletedPaths })
+          selectPath(ENTRY)
+          break
+        case 'create':
+          await addFiles([], true)
+          break
+        case 'files':
+        case 'folder':
+          await addFiles(action.files, false)
+          break
+      }
+      closeAction()
+    } catch (err) {
+      setError(err instanceof SkillAssetSizeError
+        ? t('skillAssetTooLarge', { max: formatBytes(CLIENT_SKILL_MAX_FILE_BYTES) }) + ' (' + err.message + ')'
+        : err instanceof Error ? err.message : String(err))
+    } finally {
+      setBusy(false)
+    }
   }
 
-  const activeTextValue = activeAsset
-    ? activeAsset.content ?? loadedTexts[activeAsset.relativePath] ?? ''
-    : ''
-
-  return (
-    <div
-      className={ui.skillAssets}
-      onDragOver={e => {
-        if (!disabled) e.preventDefault()
-      }}
-      onDrop={e => {
-        if (disabled) return
-        e.preventDefault()
-        if (e.dataTransfer.files?.length) {
-          void mergeUploadedFiles(e.dataTransfer.files, false)
-        }
-      }}
-    >
-      <div className={ui.skillAssetBar}>
-        <input
-          type="text"
-          className={ui.skillSubdirInput}
-          value={prefix}
-          disabled={disabled}
-          placeholder={t('skillAssetSubdirPlaceholder')}
-          aria-label={t('skillAssetSubdirPlaceholder')}
-          onChange={e => setPrefix(e.target.value)}
-        />
-        <button
-          type="button"
-          className={ui.accent}
-          disabled={disabled}
-          onClick={() => fileInputRef.current?.click()}
-        >
-          {t('skillUploadFilesBtn')}
-        </button>
-        <button
-          type="button"
-          className={ui.accent}
-          disabled={disabled}
-          onClick={() => folderInputRef.current?.click()}
-        >
-          {t('skillUploadFolderBtn')}
-        </button>
-        <button
-          type="button"
-          disabled={disabled}
-          onClick={() => {
-            setAddingFile(prev => !prev)
-            setNewFilePath('')
-            onError('')
-          }}
-        >
-          + {t('skillNewFileBtn')}
-        </button>
-        <input
-          ref={fileInputRef}
-          type="file"
-          multiple
-          hidden
-          aria-label={t('skillUploadFilesBtn')}
-          onChange={e => {
-            if (e.target.files?.length) {
-              void mergeUploadedFiles(e.target.files, false)
-              e.target.value = ''
-            }
-          }}
-        />
-        <input
-          ref={folderInputRef}
-          type="file"
-          multiple
-          hidden
-          aria-label={t('skillUploadFolderBtn')}
-          {...({ webkitdirectory: '' } as React.InputHTMLAttributes<HTMLInputElement>)}
-          onChange={e => {
-            if (e.target.files?.length) {
-              void mergeUploadedFiles(e.target.files, true)
-              e.target.value = ''
-            }
-          }}
-        />
-      </div>
-
-      {addingFile && (
-        <div className={ui.skillNewFileRow}>
-          <input
-            type="text"
-            autoFocus
-            value={newFilePath}
-            disabled={disabled}
-            placeholder={t('skillNewFilePlaceholder')}
-            aria-label={t('skillNewFilePlaceholder')}
-            onChange={e => setNewFilePath(e.target.value)}
-            onKeyDown={e => {
-              if (e.nativeEvent.isComposing) return
-              if (e.key === 'Enter') {
-                e.preventDefault()
-                createTextFile()
-              } else if (e.key === 'Escape') {
-                e.stopPropagation()
-                setAddingFile(false)
-              }
-            }}
-          />
-          <button type="button" className={ui.accent} disabled={disabled || !newFilePath.trim()} onClick={createTextFile}>
-            {t('mgApply')}
-          </button>
-          <button type="button" disabled={disabled} onClick={() => setAddingFile(false)}>
-            {t('cancel')}
-          </button>
-        </div>
-      )}
-
-      <div className={ui.skillFilePills} role="tablist" aria-label={t('skillFilesHeading')}>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activePath === 'SKILL.md'}
-          className={ui.skillFilePill}
-          onClick={() => setActivePath('SKILL.md')}
-        >
-          SKILL.md
-        </button>
-        {skill.assets.map(asset => (
-          <span key={asset.relativePath} className={ui.skillFilePillGroup}>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activePath === asset.relativePath}
-              className={ui.skillFilePill}
-              title={`${asset.relativePath} (${formatBytes(asset.sizeBytes)})`}
-              onClick={() => setActivePath(asset.relativePath)}
-            >
-              <span>{asset.relativePath}</span>
-              <small>{formatBytes(asset.sizeBytes)}</small>
-            </button>
-            <button
-              type="button"
-              className={ui.skillFileDel}
-              disabled={disabled}
-              aria-label={t('skillDeleteFileAria', { path: asset.relativePath })}
-              title={t('skillDeleteFileAria', { path: asset.relativePath })}
-              onClick={() => removeAsset(asset.relativePath)}
-            >
-              ×
-            </button>
-          </span>
-        ))}
-      </div>
-
-      {activePath === 'SKILL.md' ? (
-        <textarea
-          aria-label="SKILL.md"
-          rows={14}
-          spellCheck={false}
-          value={skill.content}
-          onChange={e => onChange({ ...skill, content: e.target.value })}
-        />
-      ) : activeAsset ? (
-        <>
-          <div className={ui.between}>
-            <code>skills/{skill.name}/{activeAsset.relativePath}</code>
-            <button
-              type="button"
-              className={ui.danger}
-              disabled={disabled}
-              onClick={() => removeAsset(activeAsset.relativePath)}
-            >
-              {t('skillDeleteFileBtn')}
-            </button>
-          </div>
-          {!activeAsset.isText ? (
-            <div className={ui.skillBinaryNotice}>
-              <strong>{activeAsset.relativePath}</strong>
-              <p className={ui.sub}>
-                {t('skillBinaryFileHint', { size: formatBytes(activeAsset.sizeBytes) })}
-              </p>
-            </div>
-          ) : loadingPath === activeAsset.relativePath ? (
-            <p className={ui.sub}>{t('mgLoading')}</p>
-          ) : (
-            <textarea
-              aria-label={activeAsset.relativePath}
-              rows={14}
-              spellCheck={false}
-              value={activeTextValue}
-              onChange={e => updateActiveTextContent(e.target.value)}
-            />
-          )}
-        </>
-      ) : null}
+  const directoryInput = { webkitdirectory: '' } as React.InputHTMLAttributes<HTMLInputElement>
+  return <>
+    <div className={css.inherit}>
+      <label className={ui.check}>
+        <input type="checkbox" checked={inherit} onChange={e => onInherit(e.target.checked)} />
+        {t('mgInherit')}
+      </label>
+      <small className={ui.sub}>{t('mgSkillHint')}</small>
     </div>
-  )
+    <div className={css.heading}>
+      <h3>{t('rolesSkillsSectionLabel')}</h3>
+      <div className={css.tools}>
+        <button type="button" onClick={() => importInput.current?.click()}><Icon name="import" />{t('skillImportFolderBtn')}</button>
+        <button type="button" className={ui.accent} onClick={() => show({ kind: 'add' })}><Icon name="plus" />{t('mgNewSkill')}</button>
+      </div>
+      <input ref={importInput} type="file" hidden multiple {...directoryInput} aria-label={t('skillImportFolderBtn')}
+        onChange={e => pickFiles('import', e.currentTarget)} />
+    </div>
+    {skill ? <div className={css.frame}
+      onDragOver={e => e.preventDefault()}
+      onDrop={e => {
+        e.preventDefault()
+        if (!disabled && !action && e.dataTransfer.files.length) show({ kind: 'files', files: Array.from(e.dataTransfer.files) })
+      }}>
+      <div className={css.toolbar}>
+        <div className={css.picker}>
+          <SkillMenu label={t('skillSelect')} trigger={<><Icon name="layers" /><strong className={css.clip}>{skill.name}</strong><Icon name="down" /></>}>
+            {skills.map((s, i) => <button type="button" key={i} aria-pressed={i === index} title={s.name} onClick={() => onSelect(i)}>
+              <Icon name="layers" /><span className={css.clip}>{s.name}</span><small>{t('skillCount', { count: s.assets.length + 1 })}</small>
+            </button>)}
+          </SkillMenu>
+          <SkillMenu label={t('skillActions')} trigger={<Icon name="more" />}>
+            <button type="button" onClick={() => show({ kind: 'rename' })}><Icon name="pencil" />{t('skillRename')}</button>
+            <button type="button" className={css.danger} onClick={() => show({ kind: 'remove' })}><Icon name="trash" />{t('skillRemove')}</button>
+          </SkillMenu>
+        </div>
+        <div className={css.tools}>
+          <button type="button" onClick={() => show({ kind: 'create' })}><Icon name="addFile" />{t('skillNewFileBtn')}</button>
+          <SkillMenu label={t('skillUpload')} alignEnd trigger={<><Icon name="upload" />{t('skillUpload')}<Icon name="down" /></>}>
+            <button type="button" onClick={() => fileInput.current?.click()}><Icon name="file" />{t('skillUploadFilesBtn')}</button>
+            <button type="button" onClick={() => folderInput.current?.click()}><Icon name="project" />{t('skillUploadFolderBtn')}</button>
+          </SkillMenu>
+        </div>
+        <input type="file" hidden multiple ref={fileInput} aria-label={t('skillUploadFilesBtn')} onChange={e => pickFiles('files', e.currentTarget)} />
+        <input type="file" hidden multiple ref={folderInput} {...directoryInput} aria-label={t('skillUploadFolderBtn')} onChange={e => pickFiles('folder', e.currentTarget)} />
+      </div>
+      <SkillWorkspace key={skill.sourceName ?? `new:${index}`} skillName={skill.name} paths={paths} folders={folders} active={active} modified={modified}
+        onSelect={selectPath} onDelete={() => show({ kind: 'delete' })}>
+        <AssetContent key={active} cache={cache} skill={skill} asset={asset} roleRef={roleRef} api={api} onEdit={edit} />
+      </SkillWorkspace>
+    </div> : <div className={css.empty}><Icon name="layers" /><strong>{t('mgNoSkills')}</strong>{t('skillEmpty')}</div>}
+    {action && <SkillDialog title={titles[action.kind]} submit={submits[action.kind]} busy={busy}
+      danger={action.kind === 'remove' || action.kind === 'delete'} onCancel={closeAction} onSubmit={() => void apply()}>
+      {(action.kind === 'add' || action.kind === 'rename') && <>
+        <label>{t('mgSkillDir')}<input type="text" value={value} maxLength={96} placeholder={t('rolesSkillNamePlaceholder')}
+          onChange={e => setValue(e.target.value)} /></label>
+        <p>{t(action.kind === 'add' ? 'skillCreateHint' : 'skillRenameHint')}</p>
+      </>}
+      {skill && action.kind === 'create' && <>
+        <label>{t('skillFileName')}<input type="text" value={value} placeholder={t('skillNewFilePlaceholder')}
+          onChange={e => setValue(e.target.value)} /></label>
+        <p>{t('skillFileHint')}</p><code>skills/{skill.name}/{value.trim()}</code>
+      </>}
+      {skill && action.kind === 'remove' && <>
+        <code>skills/{skill.name}/</code><p>{t('skillRemoveHint', { count: paths.length + 1 })}</p>
+      </>}
+      {skill && action.kind === 'delete' && <>
+        <code>skills/{skill.name}/{active}</code><p>{t('skillFileRemoveHint')}</p>
+      </>}
+      {selected.length > 0 && <code>{root}{selected.length > 1 && ' · ' + t('skillCount', { count: selected.length })}</code>}
+      {upload && <>
+        <label>{t('skillTarget')}
+          <select value={target} onChange={e => setTarget(e.target.value)}>
+            <option value="">{t('skillRoot')}</option>
+            {folders.map(dir => <option key={dir} value={dir}>{dir}/</option>)}
+            <option value="/">{t('skillNewDir')}</option>
+          </select>
+        </label>
+        {target === '/' && <input type="text" value={value} aria-label={t('skillNewDir')} placeholder={t('skillAssetSubdirPlaceholder')}
+          onChange={e => setValue(e.target.value)} />}
+        <label className={ui.check}><input type="checkbox" checked={replace} onChange={e => setReplace(e.target.checked)} />{t('skillReplace')}</label>
+      </>}
+      {error && <p role="alert" className={ui.error}>{error}</p>}
+    </SkillDialog>}
+  </>
 }

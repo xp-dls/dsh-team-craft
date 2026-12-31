@@ -6,11 +6,14 @@ import { formatRuntime, useI18n } from '../i18n.js'
 import { Drawer } from '../Management.js'
 import { McpEditor, readMcpServers, syncMcpRefs } from './McpEditor.js'
 import {
-  importSkillDirectoryFiles,
+  CLIENT_SKILL_MAX_TOTAL_BYTES,
+  CLIENT_SKILL_MAX_FILE_BYTES,
+  formatBytes,
   SkillAssetsEditor,
   toRolePackSkillSaveItem,
   type EditableSkill,
 } from './RoleSkillFiles.js'
+import { SkillDialog } from './SkillWorkspace.js'
 import ui from '../management.module.css'
 
 const ROLE_ID_PATTERN = /^[a-z0-9][a-z0-9_-]*$/
@@ -75,18 +78,6 @@ export interface EditRequest {
 
 export function localSkills(pack: LoadedRolePack) {
   return pack.skills.filter(skill => skill.source === 'role')
-}
-
-function newSkill(files: EditableSkill[]): EditableSkill {
-  let i = files.length + 1
-  while (files.some(file => file.name === 'skill-' + i)) i++
-  const name = 'skill-' + i
-  return {
-    name,
-    content: '---\nname: ' + name + '\ndescription: Custom role skill\n---\n\n# Steps\n',
-    assets: [],
-    deletedPaths: [],
-  }
 }
 
 interface EditorProps {
@@ -156,6 +147,7 @@ export function RoleEditor({ request, api, teamId, onClose, onSaved }: EditorPro
   const [charter, setCharter] = useState(role?.charterContent ?? DEFAULT_CHARTER)
   const [json, setJson] = useState(() => role ? role.mcpJsonText || JSON.stringify(role.mcp, null, 2) : DEFAULT_MCP_JSON)
   const [pending, setPending] = useState(request.server !== undefined)
+  const [pendingSkillFile, setPendingSkillFile] = useState(false)
   const [skills, setSkills] = useState<EditableSkill[]>(() => {
     if (!role) return [DEFAULT_SKILL]
     const files: EditableSkill[] = localSkills(role).map(s => {
@@ -173,14 +165,17 @@ export function RoleEditor({ request, api, teamId, onClose, onSaved }: EditorPro
         deletedPaths: [],
       }
     })
-    if (request.skill === 'add') files.push(newSkill(files))
     return files
   })
-  const [index, setIndex] = useState(request.skill === 'add' ? skills.length - 1 : request.skill ?? 0)
-  const importSkillFolderRef = React.useRef<HTMLInputElement | null>(null)
+  const [index, setIndex] = useState(typeof request.skill === 'number' ? request.skill : 0)
+  const [skillsDirty, setSkillsDirty] = useState(false)
+  const [discard, setDiscard] = useState(false)
+  function close() {
+    if (skillsDirty) setDiscard(true)
+    else onClose()
+  }
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
-  const file = skills[index]
   const title = role ? t('rolesEditHeading', { id }) : t('rolesCreateHeading')
   const config = useMemo(() => readConfigObject(doc), [doc])
   const { runtime, capabilities, workspace } = config
@@ -243,6 +238,9 @@ export function RoleEditor({ request, api, teamId, onClose, onSaved }: EditorPro
       setTab('mcp')
       return setError(t('mgPending'))
     }
+    if (pendingSkillFile) {
+      return problem('skills', t('skillNewFilePending'))
+    }
     const cleanId = id.trim()
     if (!ROLE_ID_PATTERN.test(cleanId)) return problem('general', t('rolesIdInvalidError'))
     if (doc.errors.length) return setError(doc.errors[0]!.message)
@@ -261,9 +259,21 @@ export function RoleEditor({ request, api, teamId, onClose, onSaved }: EditorPro
     const parsedMcp = readMcpServers(json)
     if (!parsedMcp) return problem('mcp', t('mgServerInvalid'))
     if (Object.hasOwn(parsedMcp.servers, 'team')) return problem('mcp', t('mgServerProblem'))
+    const uploads = skills.flatMap(skill => skill.assets.filter(a => a.source === 'upserted'))
+    if (uploads.some(a => a.sizeBytes > CLIENT_SKILL_MAX_FILE_BYTES)) {
+      return problem('skills', t('skillAssetTooLarge', { max: formatBytes(CLIENT_SKILL_MAX_FILE_BYTES) }))
+    }
+    if (uploads.reduce((sum, a) => sum + a.sizeBytes, 0) > CLIENT_SKILL_MAX_TOTAL_BYTES) {
+      return problem('skills', t('skillAssetTooLarge', { max: formatBytes(CLIENT_SKILL_MAX_TOTAL_BYTES) }))
+    }
+    const empty = skills.findIndex(s => !s.content.trim())
+    if (empty >= 0) {
+      setIndex(empty)
+      return problem('skills', t('mgSkillProblem'))
+    }
     const files = skills.map(toRolePackSkillSaveItem)
     if (new Set(files.map(s => s.name.toLowerCase())).size !== files.length ||
-        files.some(s => !s.name || !s.content.trim() || /[\\/:*?"<>|]/.test(s.name) || ['.', '..'].includes(s.name))) {
+        files.some(s => !s.name || /[\\/:*?"<>|]/.test(s.name) || ['.', '..'].includes(s.name))) {
       return problem('skills', t('mgSkillProblem'))
     }
     setBusy(true)
@@ -332,7 +342,7 @@ export function RoleEditor({ request, api, teamId, onClose, onSaved }: EditorPro
   ] as const
 
   return (
-    <Drawer title={title} busy={busy} onClose={onClose}>
+    <Drawer title={title} busy={busy} onClose={close}>
       <form noValidate aria-label={title} onSubmit={save} className={ui.editor}>
         <div className={ui.tabs}>
           {(Object.keys(tabs) as Tab[]).map(key =>
@@ -475,80 +485,27 @@ export function RoleEditor({ request, api, teamId, onClose, onSaved }: EditorPro
               onError={setError} onPending={setPending} onJson={setJson}
               onApply={(text, refs) => { patch(['capabilities', 'mcp'], refs); setJson(text) }} />
           </div>
-          <div className={ui.fields} hidden={tab !== 'skills'}>
-            <div className={ui.between}>
-              <h3>{t('rolesSkillsSectionLabel')}</h3>
-              <div className={ui.wrap}>
-                <button type="button" className={ui.accent} onClick={() => importSkillFolderRef.current?.click()}>
-                  {t('skillImportFolderBtn')}
-                </button>
-                <button type="button" className={ui.accent} onClick={() => {
-                  setIndex(skills.length)
-                  setSkills([...skills, newSkill(skills)])
-                }}>+ {t('mgNewSkill')}</button>
-                <input
-                  ref={importSkillFolderRef}
-                  type="file"
-                  multiple
-                  hidden
-                  aria-label={t('skillImportFolderBtn')}
-                  {...({ webkitdirectory: '' } as React.InputHTMLAttributes<HTMLInputElement>)}
-                  onChange={e => {
-                    const selectedFiles = e.target.files
-                    if (!selectedFiles?.length) return
-                    setError('')
-                    void importSkillDirectoryFiles(selectedFiles, skills.map(s => s.name))
-                      .then(imported => {
-                        setIndex(skills.length)
-                        setSkills(prev => [...prev, imported])
-                      })
-                      .catch(err => setError(err instanceof Error ? err.message : String(err)))
-                    e.target.value = ''
-                  }}
-                />
-              </div>
-            </div>
-            <label className={ui.check}>
-              <input type="checkbox" checked={doc.getIn(['skills', 'inheritWorkspaceSkills']) !== false}
-                onChange={e => change(['skills', 'inheritWorkspaceSkills'], e.target.checked)} />
-              {t('mgInherit')}
-            </label>
-            <small className={ui.sub}>{t('mgSkillHint')}</small>
-            <div className={ui.wrap}>
-              {skills.map((s, i) => <button key={i} type="button" aria-pressed={index === i}
-                onClick={() => setIndex(i)}>
-                {s.name || '—'}{s.assets.length > 0 ? ` (+${s.assets.length})` : ''}
-              </button>)}
-            </div>
-            {file ? <>
-              <label>{t('mgSkillDir')}<input value={file.name} placeholder={t('rolesSkillNamePlaceholder')}
-                onChange={e => setSkills(skills.map(s => s === file ? { ...s, name: e.target.value } : s))} /></label>
-              <div className={ui.between}>
-                <code>skills/{file.name}/SKILL.md</code>
-                <button type="button" className={ui.danger} onClick={() => {
-                  setSkills(skills.filter(s => s !== file))
-                  setIndex(Math.max(0, index - 1))
-                }}>{t('rolesRemoveSkillBtn')}</button>
-              </div>
-              <SkillAssetsEditor
-                key={file.sourceName ?? `new-${index}`}
-                skill={file}
-                roleRef={role ? { teamId, roleId: role.id, scope: role.scope } : undefined}
-                api={api}
-                disabled={busy}
-                onChange={next => setSkills(prev => prev.map((item, idx) => (idx === index ? next : item)))}
-                onError={setError}
-              />
-            </> : <p className={ui.sub}>{t('mgNoSkills')}</p>}
+          <div className={`${ui.fields} ${ui.skillsTab}`} hidden={tab !== 'skills'}>
+            <SkillAssetsEditor skills={skills} index={index} onSelect={setIndex} startAdding={request.skill === 'add'}
+              roleRef={role ? { teamId, roleId: role.id, scope: role.scope } : undefined}
+              api={api} disabled={busy} onError={setError} onPendingChange={setPendingSkillFile}
+              onChange={next => { setSkills(next); setSkillsDirty(true); setError('') }}
+              inherit={doc.getIn(['skills', 'inheritWorkspaceSkills']) !== false}
+              onInherit={checked => { change(['skills', 'inheritWorkspaceSkills'], checked); setSkillsDirty(true) }} />
           </div>
         </fieldset>
         {error && <div role="alert" className={ui.error}>{error}</div>}
         <div className={ui.footer}>
-          <button type="button" disabled={busy} onClick={onClose}>{t('cancel')}</button>
+          {skillsDirty && <span className={ui.unsaved}>{t('skillUnsaved')}</span>}
+          <button type="button" disabled={busy} onClick={close}>{t('cancel')}</button>
           <button type="submit" className={ui.primary} disabled={busy || !id.trim()}>
             {t(role ? 'rolesUpdateBtn' : 'rolesCreateBtn')}
           </button>
         </div>
+        {discard && <SkillDialog title={t('skillDiscard')} submit={t('skillDiscard')} danger
+          onSubmit={onClose} onCancel={() => setDiscard(false)}>
+          <p>{t('skillDiscardHint')}</p>
+        </SkillDialog>}
       </form>
     </Drawer>
   )

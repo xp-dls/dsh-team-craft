@@ -212,7 +212,7 @@
   background: rgb(17 33 61 / 18%);
 }
 .drawer {
-  width: min(590px,100%); min-width: 0; display: flex; flex-direction: column;
+  width: min(708px,100%); min-width: 0; display: flex; flex-direction: column;
   container-type: inline-size; background: var(--paper); border-left: 1px solid var(--line);
   box-shadow: var(--dsw-elevation-prominent, -12px 0 40px #10182023); overflow-wrap: anywhere;
 }
@@ -258,20 +258,12 @@
 .fields .check { display: flex; gap: 7px; align-items: center; accent-color: var(--blue); }
 .server { display: grid; gap: 12px; background: var(--nav); padding: 14px; border-radius: 10px; }
 .server summary { cursor: pointer; color: var(--soft); }
-.skillAssets { display: flex; flex-direction: column; gap: 10px; }
-.skillAssetBar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-.fields .skillSubdirInput { flex: 1 1 150px; width: auto; padding: 5px 8px; font-size: 12px; }
-.skillNewFileRow { display: flex; align-items: center; gap: 6px; }
-.skillNewFileRow input { flex: 1; }
-.skillFilePills { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px; border-radius: 8px; background: var(--nav); }
-.skillFilePillGroup { display: inline-flex; align-items: center; border-radius: 6px; background: var(--paper); border: 1px solid var(--line); }
-.skillFilePill { display: inline-flex; align-items: center; gap: 6px; padding: 4px 8px; font-size: 12px; min-height: 26px; border-radius: 6px; }
-.skillFilePill[aria-selected=true] { background: var(--tint); color: var(--blue); font-weight: 600; }
-.skillFilePill small { font-size: 11px; color: var(--sub); font-variant-numeric: tabular-nums; }
-.skillFileDel { padding: 2px 6px; min-height: 24px; color: var(--sub); font-size: 13px; border-radius: 0 5px 5px 0; }
-.skillFileDel:hover:enabled { color: var(--red); background: color-mix(in srgb, var(--red) 10%, transparent); }
-.skillBinaryNotice { padding: 16px; border-radius: 8px; border: 1px dashed var(--line); background: var(--nav); display: flex; flex-direction: column; gap: 4px; }
+.fields.skillsTab { padding: 16px 19px; gap: 12px; min-height: 0; }
 .editor .error { white-space: pre-wrap; max-height: 22vh; overflow: auto; padding: 8px 22px; }
+.footer .unsaved { margin-right: auto; color: var(--sub); font-size: 12px; }
+@container (max-width: 450px) {
+  .fields.skillsTab { padding: 12px 10px; }
+}
 .footer {
   justify-content: flex-end; padding: 14px 22px; background: var(--paper);
   border-top: 1px solid var(--line); position: sticky; bottom: 0; margin-top: auto; flex: none; z-index: 1;

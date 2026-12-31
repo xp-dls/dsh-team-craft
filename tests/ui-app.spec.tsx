@@ -440,6 +440,7 @@ describe('TeamCraftApp Multi-Project Sidebar & Pages Web UI', () => {
 
     fireEvent.click(await screen.findByRole('button', { name: /Add skill/ }))
     fireEvent.change(screen.getByLabelText('Skill directory'), { target: { value: 'check-docs' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Create skill' }))
     fireEvent.change(screen.getByLabelText('SKILL.md'), { target: { value: '# Review docs' } })
     fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }))
     await waitFor(() => expect(saveRolePack).toHaveBeenCalledTimes(2))
@@ -744,7 +745,7 @@ describe('TeamCraftApp Multi-Project Sidebar & Pages Web UI', () => {
     expect(within(createRoleDialog).queryByText('role.yaml')).toBeNull()
     const charterEditor = within(createRoleDialog).getByLabelText('AGENTS.md (Charter)') as HTMLTextAreaElement
     expect(charterEditor.rows).toBe(16)
-    expect(within(createRoleDialog).getByText('Role Skills (skills/<name>/SKILL.md)')).toBeTruthy()
+    expect(within(createRoleDialog).getByText('Role skills')).toBeTruthy()
     const createRoleIdInput = within(createRoleDialog).getByLabelText('Role ID') as HTMLInputElement
     expect(createRoleIdInput.disabled).toBe(false)
     expect(createRoleIdInput.value).toBe('custom-role')
@@ -3498,6 +3499,65 @@ describe('TeamCraftApp Multi-Project Sidebar & Pages Web UI', () => {
     expect(card1.querySelector('[data-project-member-search="team-1"]')).toBeNull()
   })
 
+  it('manages skill files in the new role drawer, confirms replacements, and separates skill removal from file deletion', async () => {
+    const snap = buildFixtureSnapshot()
+    const saveRolePack = vi.fn(async (_req: Parameters<TeamCraftClientApi['saveRolePack']>[0]) => snap.roles[0]!)
+    render(<TeamCraftApp api={makeMockApi(snap, { saveRolePack })} initialTeamId="team-1" locale="en-US" />)
+    fireEvent.click(await screen.findByRole('button', { name: 'More' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Roles & Members' }))
+    fireEvent.click(await screen.findByRole('button', { name: /Create RolePack/ }))
+    const drawer = within(screen.getByRole('dialog'))
+    const click = (name: string | RegExp) => fireEvent.click(drawer.getByRole('button', { name }))
+    const modal = () => within(drawer.getByRole('dialog'))
+    click(/^Skills/)
+    click('Collapse file tree')
+    expect(drawer.queryByRole('group', { name: 'Files' })).toBeNull()
+    click('Show file tree')
+    click('Skill actions')
+    click('Remove entire skill')
+    expect(modal().getByText(/including SKILL.md/)).toBeTruthy()
+    fireEvent.click(modal().getByRole('button', { name: 'Cancel' }))
+    expect(drawer.getByLabelText('SKILL.md')).toBeTruthy()
+    click('Skill actions')
+    click('Remove entire skill')
+    fireEvent.click(modal().getByRole('button', { name: 'Remove entire skill' }))
+    expect(drawer.getByText('No role skills')).toBeTruthy()
+    click('Add skill')
+    fireEvent.change(modal().getByLabelText('Skill directory'), { target: { value: 'notes' } })
+    click('Create skill')
+    click('New file')
+    const path = modal().getByLabelText('File name or relative path')
+    fireEvent.change(path, { target: { value: 'scripts/guide.md' } })
+    fireEvent.keyDown(path, { key: 'Enter' })
+    await drawer.findByLabelText('scripts/guide.md')
+    const upload = drawer.getByLabelText('Upload files')
+    fireEvent.change(upload, { target: { files: [new File(['# Replace'], 'guide.md')] } })
+    expect((modal().getByRole('combobox') as HTMLSelectElement).value).toBe('scripts')
+    click('Add to skill')
+    await modal().findByText(/Path already in use/)
+    fireEvent.click(modal().getByRole('checkbox'))
+    click('Add to skill')
+    await drawer.findByDisplayValue('# Replace')
+    const folderFile = new File(['run'], 'example.sh')
+    Object.defineProperty(folderFile, 'webkitRelativePath', { value: 'examples/example.sh' })
+    fireEvent.change(drawer.getByLabelText('Upload folder'), { target: { files: [folderFile] } })
+    click('Add to skill')
+    await drawer.findByLabelText('scripts/examples/example.sh')
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(modal().getByText(/discard all unsaved changes/)).toBeTruthy()
+    fireEvent.click(modal().getByRole('button', { name: 'Cancel' }))
+    expect(saveRolePack).not.toHaveBeenCalled()
+    click('Create RolePack')
+    await waitFor(() => expect(saveRolePack).toHaveBeenCalledTimes(1))
+    expect(saveRolePack.mock.calls[0]![0].skills).toEqual([{
+      name: 'notes', content: expect.stringContaining('name: notes'),
+      upsertFiles: [
+        { relativePath: 'scripts/examples/example.sh', encoding: 'utf8', content: 'run' },
+        { relativePath: 'scripts/guide.md', encoding: 'utf8', content: '# Replace' },
+      ],
+    }])
+  })
+
   it('supports uploading skill folder/assets, creating and inline-editing skill text scripts/docs in RoleEditor', async () => {
     const base = buildFixtureSnapshot()
     const saveRolePack = vi.fn(async (_req: Parameters<TeamCraftClientApi['saveRolePack']>[0]) => base.roles[0]!)
@@ -3519,6 +3579,7 @@ describe('TeamCraftApp Multi-Project Sidebar & Pages Web UI', () => {
           files: [
             { relativePath: 'scripts/analyze.py', sizeBytes: 19, isText: true },
             { relativePath: 'assets/template.bin', sizeBytes: 128, isText: false },
+            { relativePath: 'obsolete.md', sizeBytes: 19, isText: true },
           ],
         },
       ],
@@ -3538,8 +3599,12 @@ describe('TeamCraftApp Multi-Project Sidebar & Pages Web UI', () => {
     const drawer = within(screen.getByRole('dialog'))
     fireEvent.click(drawer.getByRole('button', { name: /^Skills/ }))
 
-    // 1. Existing text script loads on demand and can be edited inline
-    fireEvent.click(drawer.getByRole('tab', { name: /scripts\/analyze\.py/ }))
+    // A failed lazy read must never expose a blank editor that could overwrite the file.
+    readRoleSkillFile.mockRejectedValueOnce(new Error('File unavailable'))
+    expect(drawer.getByText('Files · 4')).toBeTruthy()
+    expect(drawer.queryByRole('button', { name: 'Delete SKILL.md' })).toBeNull()
+    fireEvent.click(drawer.getByRole('button', { name: 'scripts' }))
+    fireEvent.click(drawer.getByRole('button', { name: 'analyze.py' }))
     await waitFor(() =>
       expect(readRoleSkillFile).toHaveBeenCalledWith({
         teamId: 'team-1',
@@ -3549,24 +3614,45 @@ describe('TeamCraftApp Multi-Project Sidebar & Pages Web UI', () => {
         relativePath: 'scripts/analyze.py',
       }),
     )
+    await drawer.findByText(/File unavailable/)
+    expect(drawer.queryByLabelText('scripts/analyze.py')).toBeNull()
+    fireEvent.click(drawer.getByRole('button', { name: 'Retry' }))
+    await drawer.findByDisplayValue('print("from disk")')
+    fireEvent.click(drawer.getByRole('button', { name: /SKILL.md Entry/ }))
+    fireEvent.click(drawer.getByRole('button', { name: 'analyze.py' }))
     const pyEditor = (await drawer.findByLabelText('scripts/analyze.py')) as HTMLTextAreaElement
-    await waitFor(() => expect(pyEditor.value).toBe('print("from disk")\n'))
+    expect(pyEditor.value).toBe('print("from disk")\n')
+    expect(readRoleSkillFile).toHaveBeenCalledTimes(2)
     fireEvent.change(pyEditor, { target: { value: 'print("edited inline")\n' } })
 
-    // 2. Delete existing binary asset
+    // Both edited text files and untouched binary files must be deleted from disk on save.
+    fireEvent.click(drawer.getByRole('button', { name: 'obsolete.md' }))
+    fireEvent.change(await drawer.findByLabelText('obsolete.md'), { target: { value: '# Obsolete' } })
+    fireEvent.click(drawer.getByRole('button', { name: 'Delete obsolete.md' }))
+    fireEvent.click(drawer.getByRole('button', { name: 'Delete file' }))
+    fireEvent.click(drawer.getByRole('button', { name: 'assets' }))
+    fireEvent.click(drawer.getByRole('button', { name: 'template.bin' }))
+    expect(drawer.getByText(/Binary or large file/)).toBeTruthy()
     fireEvent.click(drawer.getByRole('button', { name: 'Delete assets/template.bin' }))
-    expect(drawer.queryByRole('tab', { name: /assets\/template\.bin/ })).toBeNull()
+    fireEvent.click(drawer.getByRole('button', { name: 'Delete file' }))
+    expect(drawer.queryByRole('button', { name: 'template.bin' })).toBeNull()
 
     // 3. Create a new reference markdown file inline and write content
-    fireEvent.click(drawer.getByRole('button', { name: '+ New file' }))
-    const newFileInput = drawer.getByLabelText('Relative path, e.g. scripts/check.py')
+    fireEvent.click(drawer.getByRole('button', { name: 'New file' }))
+    const newFileInput = drawer.getByLabelText('File name or relative path')
+    fireEvent.change(newFileInput, { target: { value: '../oops.md' } })
+    fireEvent.click(drawer.getByRole('button', { name: 'Create and edit' }))
+    expect(await drawer.findByText(/Invalid relative file path/)).toBeTruthy()
     fireEvent.change(newFileInput, { target: { value: 'references/guide.md' } })
-    fireEvent.click(drawer.getByRole('button', { name: 'Apply to role' }))
+    fireEvent.click(drawer.getByRole('button', { name: 'Create and edit' }))
     const mdEditor = (await drawer.findByLabelText('references/guide.md')) as HTMLTextAreaElement
     fireEvent.change(mdEditor, { target: { value: '# Reference Guide\n' } })
 
     // 4. Rename data-kit -> data-kit-v2 and import a second skill folder containing SKILL.md + a script file
+    fireEvent.click(drawer.getByRole('button', { name: 'Skill actions' }))
+    fireEvent.click(drawer.getByRole('button', { name: 'Rename skill' }))
     fireEvent.change(drawer.getByLabelText('Skill directory'), { target: { value: 'data-kit-v2' } })
+    fireEvent.click(drawer.getByRole('button', { name: 'Rename skill' }))
     const folderInput = drawer.getByLabelText('Import folder') as HTMLInputElement
     const skillMdFile = new File(['---\nname: my-imported\ndescription: Imported\n---\n# Imported\n'], 'SKILL.md', {
       type: 'text/markdown',
@@ -3575,7 +3661,13 @@ describe('TeamCraftApp Multi-Project Sidebar & Pages Web UI', () => {
     const scriptFile = new File(['echo ok\n'], 'run.sh', { type: 'text/plain' })
     Object.defineProperty(scriptFile, 'webkitRelativePath', { value: 'my-imported/scripts/run.sh' })
     fireEvent.change(folderInput, { target: { files: [skillMdFile, scriptFile] } })
-    await waitFor(() => expect(drawer.getByRole('tab', { name: /scripts\/run\.sh/ })).toBeTruthy())
+    fireEvent.click(within(drawer.getByRole('dialog')).getByRole('button', { name: 'Import folder' }))
+    await drawer.findByText('my-imported')
+    fireEvent.click(drawer.getByRole('button', { name: 'scripts' }))
+    expect(drawer.getByRole('button', { name: 'run.sh Modified' })).toBeTruthy()
+    fireEvent.click(drawer.getByRole('button', { name: 'Switch skill' }))
+    fireEvent.click(drawer.getByRole('button', { name: /data-kit-v2/ }))
+    expect((drawer.getByLabelText('references/guide.md') as HTMLTextAreaElement).value).toBe('# Reference Guide\n')
 
     // 5. Save and verify delta payload (sourceName on rename, upsertFiles, deleteFiles)
     fireEvent.click(drawer.getByRole('button', { name: 'Save Changes' }))
@@ -3585,7 +3677,7 @@ describe('TeamCraftApp Multi-Project Sidebar & Pages Web UI', () => {
     expect(savedSkills[0]).toMatchObject({
       name: 'data-kit-v2',
       sourceName: 'data-kit',
-      deleteFiles: ['assets/template.bin'],
+      deleteFiles: ['obsolete.md', 'assets/template.bin'],
       upsertFiles: [
         { relativePath: 'references/guide.md', encoding: 'utf8', content: '# Reference Guide\n' },
         { relativePath: 'scripts/analyze.py', encoding: 'utf8', content: 'print("edited inline")\n' },

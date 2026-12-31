@@ -3,6 +3,18 @@ import { useI18n } from './i18n.js'
 import ui from './management.module.css'
 
 const icons = {
+  layers: 'M12 3l10 5-10 5L2 8zM2 12l10 5 10-5M2 16l10 5 10-5',
+  file: 'M6 3h8l5 5v12a1 1 0 01-1 1H6a1 1 0 01-1-1V4a1 1 0 011-1ZM14 3v6h5M8 13h8M8 17h6',
+  addFile: 'M13 21H6a2 2 0 01-2-2V5a2 2 0 012-2h7l5 5v4M13 3v6h5M18 14v7M14.5 17.5h7',
+  plus: 'M12 4v16M4 12h16',
+  down: 'M6 9l6 6 6-6',
+  right: 'M9 6l6 6-6 6',
+  upload: 'M12 16V3M7 8l5-5 5 5M4 15v4a1 1 0 001 1h14a1 1 0 001-1v-4',
+  import: 'M3 19V6a1 1 0 011-1h6l2 3h8a1 1 0 011 1v10a1 1 0 01-1 1H4a1 1 0 01-1-1ZM12 10v7m-3-3 3 3 3-3',
+  more: 'M4 12a1 1 0 1 0 2 0 1 1 0 1 0-2 0M11 12a1 1 0 1 0 2 0 1 1 0 1 0-2 0M18 12a1 1 0 1 0 2 0 1 1 0 1 0-2 0',
+  trash: 'M4 6h16M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7M14 10v7',
+  panel: 'M3 4h18v16H3ZM10 4v16',
+  code: 'M7 7l-5 5 5 5M17 7l5 5-5 5M14 4l-4 16',
   search: 'M18 10a7.5 7.5 0 1 1-15 0 7.5 7.5 0 1 1 15 0M16 16l5 5',
   all: 'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
   project: 'M2 6q0-2 2-2h5l3 3h8q2 0 2 2v9q0 2-2 2H4q-2 0-2-2z',
@@ -133,7 +145,7 @@ export function Drawer({ title, busy, onClose, children }: DrawerProps) {
     const onWindowKeyDown = (e: KeyboardEvent) => {
       if (e.isComposing || e.defaultPrevented) return
       if (e.key !== 'Escape') return
-      if (panel.current?.querySelector('[aria-expanded="true"]')) return
+      if (panel.current?.querySelector('[aria-haspopup][aria-expanded="true"], dialog[open]')) return
       if (document.querySelector('[role="listbox"]')) return
       e.stopPropagation()
       if (!busy) onCloseRef.current()
