@@ -368,19 +368,6 @@ export function RoleEditor({ request, api, teamId, onClose, onSaved }: EditorPro
                     <option value="validator">{t('roleValidator')}</option>
                   </select>
                 </label>
-                <p className={ui.sub}>{t('roleRuntimeHint')}</p>
-                {runtimes.map(kind => {
-                  const label = formatRuntime(t, kind)
-                  const enabled = allowed.includes(kind)
-                  return (
-                    <label className={ui.runtimeRow} key={kind}>
-                      <span>{t('roleModel', { runtime: label })}</span>
-                      <input aria-label={t('roleModel', { runtime: label })} placeholder={t('roleModelDefault')}
-                        spellCheck={false} disabled={!enabled} value={runtime?.model?.[kind] ?? ''}
-                        onChange={e => change(['runtime', 'model', kind], e.target.value === '' ? undefined : e.target.value)} />
-                    </label>
-                  )
-                })}
               </div>
             </details>
           </div>
@@ -449,10 +436,6 @@ export function RoleEditor({ request, api, teamId, onClose, onSaved }: EditorPro
                 })}
               </div>
             </details>
-            <div className={ui.wrap}>
-              <button type="button" className={ui.accent} onClick={() => setTab('mcp')}>{t('mgMcp')}</button>
-              <button type="button" className={ui.accent} onClick={() => setTab('skills')}>{t('mgSkills')}</button>
-            </div>
           </div>
           <div className={ui.fields} hidden={tab !== 'charter'}>
             <label>{isDefaultCharter ? t('rolesCharterLabel') : `${charterFileName} (${t('mgCharter')})`}

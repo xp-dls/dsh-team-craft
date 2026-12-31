@@ -323,8 +323,10 @@ describe('TeamCraftApp Multi-Project Sidebar & Pages Web UI', () => {
     fill('Default runtime', 'codex')
     expect((drawer.getByRole('checkbox', { name: 'Codex CLI' }) as HTMLInputElement).disabled).toBe(true)
     fireEvent.click(drawer.getByRole('checkbox', { name: 'DSH Native' }))
-    fill('Codex CLI model', 'my-model')
+    expect(drawer.queryByLabelText('Codex CLI model')).toBeNull()
     fireEvent.click(drawer.getByRole('button', { name: 'Policies' }))
+    expect(drawer.queryByRole('button', { name: 'MCP servers' })).toBeNull()
+    expect(drawer.queryByRole('button', { name: 'Role skills' })).toBeNull()
     fill('Codex Sandbox', 'read-only')
     fill('Workspace mode', 'readonly')
     fill('File access', 'write')
@@ -347,7 +349,7 @@ describe('TeamCraftApp Multi-Project Sidebar & Pages Web UI', () => {
     expect(config).toMatchObject({
       id: 'custom-auditor', name: '审计员: 安全 #1', description: 'Review changes', triadTrack: 'auditor',
       runtime: { default: 'codex', allowed: ['codex', 'antigravity', 'claude', 'qoder'],
-        model: { codex: 'my-model' }, options: { codex: { sandbox: 'read-only' } } },
+        options: { codex: { sandbox: 'read-only' } } },
       workspace: { mode: 'readonly', branchPrefix: 'tc/' }, capabilities: { fs: 'read', network: true, mcp: ['team'] },
       budget: { maxTurnsPerRun: 12, maxTokensPerDay: 123456 },
     })
@@ -361,7 +363,7 @@ describe('TeamCraftApp Multi-Project Sidebar & Pages Web UI', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Roles & Members' }))
     fireEvent.click(await screen.findByRole('button', { name: 'Edit role' }))
     const drawer = within(screen.getByRole('dialog'))
-    expect((drawer.getByLabelText('Codex CLI model') as HTMLInputElement).value).toBe('custom-model')
+    expect(drawer.queryByLabelText('Codex CLI model')).toBeNull()
     fireEvent.change(drawer.getByLabelText('Role name'), { target: { value: 'New reviewer' } })
     fireEvent.click(drawer.getByRole('button', { name: 'Policies' }))
     fireEvent.change(drawer.getByLabelText('Codex Sandbox'), { target: { value: 'workspace-write' } })
@@ -3288,6 +3290,7 @@ describe('TeamCraftApp Multi-Project Sidebar & Pages Web UI', () => {
         runtime: {
           default: 'claude',
           allowed: ['dsh', 'codex'],
+          model: { codex: '  gpt-5.4  ', dsh: '   ' },
         },
       },
     }
@@ -3313,11 +3316,9 @@ describe('TeamCraftApp Multi-Project Sidebar & Pages Web UI', () => {
     expect(drawer.getByRole('alert').textContent).toMatch(/default runtime must be enabled/i)
     expect(saveRolePack).not.toHaveBeenCalled()
 
-    // Fix default runtime, test trimming & blank model removal
+    // Fix default runtime, test trimming
     fireEvent.change(drawer.getByLabelText('Default runtime'), { target: { value: 'codex' } })
     fireEvent.change(drawer.getByLabelText('Role name'), { target: { value: '  Trimmed Reviewer  ' } })
-    fireEvent.change(drawer.getByLabelText('Codex CLI model'), { target: { value: '  gpt-5.4  ' } })
-    fireEvent.change(drawer.getByLabelText('DSH Native model'), { target: { value: '   ' } })
 
     // 2. Policies: setting option then resetting to default prunes empty nested maps; empty token limit is rejected safely
     fireEvent.click(drawer.getByRole('button', { name: 'Policies' }))
