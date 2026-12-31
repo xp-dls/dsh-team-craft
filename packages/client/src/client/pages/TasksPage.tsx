@@ -1,15 +1,22 @@
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import type { Task, TaskDiffResult, TaskStatus, TeamSnapshot } from '@magic-agents/dsh-team-craft/shared'
-import { CLIENT_HUMAN_ACTOR_ID as HUMAN_ACTOR_ID, type TeamCraftClientApi } from '../types.js'
-import { formatTaskStatus, useI18n, type I18nKey } from '../i18n.js'
+import type { Task, TeamSnapshot } from '@magic-agents/dsh-team-craft/shared'
+import { CLIENT_HUMAN_ACTOR_ID as HUMAN, type TeamCraftClientApi } from '../types.js'
+import { useI18n, type I18nKey } from '../i18n.js'
 import {
   EMPTY_PROJECT_TASK_FILTER,
   matchesProjectTaskFilter,
   ProjectTaskFilters,
   type ProjectTaskFilter,
 } from './ProjectTaskFilters.js'
-import styles from '../styles.module.css'
+import { PageIcon, ProjectPage } from './ProjectPage.js'
+import { ProjectBar, useBoardProjects } from './ProjectBoard.js'
+import {
+  CreateTaskPanel, EvidenceBadges, isTaskMergeableToMain, TaskDetails, TaskFlags, TaskMeta, TaskPanel,
+} from './TaskPanels.js'
+import theme from '../management.module.css'
+import ui from './project-page.module.css'
+import board from './project-board.module.css'
 
 export interface TasksPageProps {
   readonly snapshots: readonly TeamSnapshot[]
@@ -18,1451 +25,381 @@ export interface TasksPageProps {
   readonly onRefresh: (teamId: string) => Promise<void>
 }
 
-const COLUMNS: readonly { status: TaskStatus; labelKey: I18nKey }[] = [
-  { status: 'open', labelKey: 'tasksColOpen' },
-  { status: 'in_progress', labelKey: 'tasksColInProgress' },
-  { status: 'review', labelKey: 'tasksColReview' },
-  { status: 'done', labelKey: 'tasksColDone' },
-]
+const columns = [
+  { status: 'open', label: 'tasksColOpen', tone: 'gray' },
+  { status: 'in_progress', label: 'tasksColInProgress', tone: 'blue' },
+  { status: 'review', label: 'tasksColReview', tone: 'violet' },
+  { status: 'done', label: 'tasksColDone', tone: 'teal' },
+] as const
 
-function getTaskDisplayBranch(task: Task, workspaceIsGitRepo?: boolean): string | undefined {
-  if (workspaceIsGitRepo === false) return undefined
-  const raw = (task.sourceBranch ?? task.branch)?.trim()
-  if (!raw) return undefined
-  const sha = (task.sourceCommitSha ?? task.commitSha)?.trim()
-  if (!sha && raw.toUpperCase() === 'HEAD') return undefined
-  return raw
+const labels = {
+  start: 'taskStartWork', pause: 'tasksPauseBtn', wake: 'tasksWakeOwnerBtn',
+  submit: 'taskSubmitReview', done: 'taskMarkDone', resume: 'tasksResumeBtn',
+  remove: 'tasksRemoveBtn', approve: 'tasksApprove', reject: 'tasksRequestChanges',
+  approveMerge: 'tasksApproveAndMerge', merge: 'tasksMergeToMain',
+} as const satisfies Record<string, I18nKey>
+
+type Action = keyof typeof labels
+type Panel = { kind: 'create'; teamId: string } | { kind: 'inspect' | 'remove'; teamId: string; taskId: string }
+
+function taskActions(task: Task, snap: TeamSnapshot, api: TeamCraftClientApi): Action[] {
+  const human = task.ownerMemberId === HUMAN
+  const mergeable = isTaskMergeableToMain(task, snap.workspaceIsGitRepo)
+  switch (task.status) {
+    case 'open':
+      return human ? ['start'] : []
+    case 'paused':
+      return api.deleteTask ? ['resume', 'remove'] : ['resume']
+    case 'review':
+      return mergeable ? ['reject', 'approve', 'approveMerge'] : ['reject', 'approve']
+    case 'done':
+      return mergeable && api.mergeTaskToMain ? ['merge'] : []
+    case 'in_progress':
+    case 'blocked': {
+      if (human) return ['pause', 'submit', 'done']
+      const owner = snap.members.find(m => m.id === task.ownerMemberId)
+      const canWake = owner && !['running', 'provisioning', 'waiting_approval', 'paused', 'archived'].includes(owner.state)
+        && !owner.activeRunId && !owner.pendingQueueCount
+      return canWake ? ['pause', 'wake', 'done'] : ['pause', 'done']
+    }
+  }
 }
 
-function isTaskMergeableToMain(task: Task, workspaceIsGitRepo?: boolean): boolean {
-  if (workspaceIsGitRepo === false) return false
-  if (task.mergeCommitSha) return false
-  if (task.workspaceMode === 'shared') return false
-  const sha = (task.sourceCommitSha ?? task.commitSha)?.trim()
-  if (sha) return true
-  const branch = (task.sourceBranch ?? task.branch)?.trim()
-  return Boolean(branch && branch.toUpperCase() !== 'HEAD')
+type ActionProps = {
+  actions: Action[]
+  busy: boolean
+  merging?: boolean
+  run: (action: Action) => void
+}
+
+function ActionButtons({ actions, busy, merging, run, menu }: ActionProps & { menu?: boolean }) {
+  const { t } = useI18n()
+  const primary = actions.includes('submit') ? 'submit' : actions.at(-1)
+  return (
+    <>
+      {actions.map(action => (
+        <button key={action} type="button" disabled={busy} onClick={() => run(action)}
+          className={action === 'reject' || action === 'remove' ? board.danger
+            : !menu && action === primary ? ui.primary : undefined}>
+          {t(merging && (action === 'approveMerge' || action === 'merge') ? 'tasksMerging' : labels[action])}
+        </button>
+      ))}
+    </>
+  )
+}
+
+function computeMenuCoords(anchor: HTMLElement, itemCount: number): { top: number; left: number } {
+  const rect = anchor.getBoundingClientRect()
+  const vw = typeof window !== 'undefined' ? window.innerWidth : 1200
+  const vh = typeof window !== 'undefined' ? window.innerHeight : 800
+  const width = 185
+  const estHeight = Math.max(48, itemCount * 36 + 14)
+  const margin = 8
+  let left = rect.right - width
+  if (left + width > vw - margin) left = vw - width - margin
+  if (left < margin) left = margin
+  let top = rect.bottom + 4
+  if (top + estHeight > vh - margin && rect.top - estHeight - 4 >= margin) {
+    top = rect.top - estHeight - 4
+  } else if (top + estHeight > vh - margin) {
+    top = Math.max(margin, vh - estHeight - margin)
+  }
+  return { top, left }
+}
+
+function MoreActions({ actions, busy, merging, run }: ActionProps) {
+  const { t } = useI18n()
+  const [open, setOpen] = useState(false)
+  const [coords, setCoords] = useState<{ top: number; left: number } | null>(null)
+  const container = useRef<HTMLDivElement>(null)
+  const popup = useRef<HTMLDivElement>(null)
+  const toggle = useRef<HTMLButtonElement>(null)
+
+  const updateCoords = () => {
+    if (!toggle.current) return
+    setCoords(computeMenuCoords(toggle.current, actions.length))
+  }
+
+  useLayoutEffect(() => {
+    if (!open) return
+    updateCoords()
+  }, [open, actions.length])
+
+  useEffect(() => {
+    if (!open) return
+    function closeOutside(e: MouseEvent) {
+      const target = e.target as Node | null
+      if (!target) return
+      if (container.current?.contains(target) || popup.current?.contains(target)) return
+      setOpen(false)
+    }
+    function onKey(e: KeyboardEvent) {
+      if (e.isComposing || e.defaultPrevented) return
+      if (e.key === 'Escape') {
+        e.stopPropagation()
+        setOpen(false)
+        toggle.current?.focus()
+      }
+    }
+    const onReposition = () => updateCoords()
+    document.addEventListener('mousedown', closeOutside)
+    document.addEventListener('keydown', onKey)
+    window.addEventListener('resize', onReposition)
+    window.addEventListener('scroll', onReposition, true)
+    return () => {
+      document.removeEventListener('mousedown', closeOutside)
+      document.removeEventListener('keydown', onKey)
+      window.removeEventListener('resize', onReposition)
+      window.removeEventListener('scroll', onReposition, true)
+    }
+  }, [open, actions.length])
+
+  const menuNode = open && coords ? (
+    <div
+      ref={popup}
+      className={`${theme.projectTheme} ${board.menu}`}
+      style={{ top: coords.top, left: coords.left }}
+      onBlur={e => {
+        if (
+          e.relatedTarget instanceof Node &&
+          !container.current?.contains(e.relatedTarget) &&
+          !popup.current?.contains(e.relatedTarget)
+        ) {
+          setOpen(false)
+        }
+      }}
+    >
+      <ActionButtons menu actions={actions} busy={busy} merging={merging} run={action => { setOpen(false); run(action) }} />
+    </div>
+  ) : null
+
+  return (
+    <div className={board.more} ref={container}
+      onBlur={e => {
+        if (
+          e.relatedTarget instanceof Node &&
+          !container.current?.contains(e.relatedTarget) &&
+          !popup.current?.contains(e.relatedTarget)
+        ) {
+          setOpen(false)
+        }
+      }}>
+      <button type="button" ref={toggle} onClick={() => setOpen(prev => !prev)}
+        aria-expanded={open} aria-label={t('tasksMoreActions')} title={t('tasksMoreActions')} disabled={busy}>
+        <PageIcon name="more" />
+      </button>
+      {menuNode && typeof document !== 'undefined' && document.body
+        ? createPortal(menuNode, document.body)
+        : menuNode}
+    </div>
+  )
+}
+
+interface CardProps extends ActionProps {
+  snap: TeamSnapshot
+  task: Task
+  cardBusy: boolean
+  inspect: () => void
+}
+
+function TaskCard({ snap, task, actions, busy, cardBusy, merging, run, inspect }: CardProps) {
+  const { t } = useI18n()
+  const quick = actions.find(a => ['start', 'submit', 'resume', 'wake', 'merge'].includes(a))
+  const more = actions.filter(a => a !== quick)
+  const needsHuman = task.status === 'review' && (!task.reviewerMemberId || task.reviewerMemberId === HUMAN)
+  const evidence = task.verificationEvidence ||
+    ((task.status === 'review' || task.status === 'done') && isTaskMergeableToMain(task, snap.workspaceIsGitRepo))
+  return (
+    <article className={board.ticket} data-task-card={task.id} data-attention={needsHuman}>
+      <button type="button" className={board.open} disabled={cardBusy} onClick={inspect} aria-label={task.title}>
+        <TaskFlags task={task} />
+        <strong>{task.title}</strong>
+        {task.description && <span className={board.desc}>{task.description}</span>}
+        <TaskMeta task={task} snap={snap} />
+        <EvidenceBadges task={task} />
+      </button>
+      <div className={board.foot}>
+        <button type="button" disabled={cardBusy} onClick={inspect}>
+          {evidence && <PageIcon name="review" />}
+          {t(evidence ? 'tasksInspectEvidenceBtn' : 'tasksViewDetailBtn')}
+        </button>
+        {quick && (
+          <button type="button" disabled={busy} onClick={() => run(quick)}>
+            {t(quick === 'merge' && merging ? 'tasksMerging' : labels[quick])}
+          </button>
+        )}
+        {!!more.length && <MoreActions actions={more} busy={busy} merging={merging} run={run} />}
+      </div>
+    </article>
+  )
 }
 
 export function TasksPage({ snapshots, activeTeamId, api, onRefresh }: TasksPageProps): React.ReactElement {
   const { t } = useI18n()
-  const [filterTeamId, setFilterTeamId] = useState<string>(activeTeamId || '__all__')
-  const [createOpen, setCreateOpen] = useState(false)
-  const [modalTeamId, setModalTeamId] = useState<string>(activeTeamId || snapshots[0]?.team.id || '')
-  const [title, setTitle] = useState('')
-  const [description, setDescription] = useState('')
-  const [acceptance, setAcceptance] = useState('')
-  const [ownerId, setOwnerId] = useState('')
-  const [reviewerId, setReviewerId] = useState('')
-  const [creating, setCreating] = useState(false)
-  const [modalError, setModalError] = useState<string | null>(null)
-  const [busyTaskId, setBusyTaskId] = useState<string | null>(null)
-  const [removingTask, setRemovingTask] = useState<{ readonly teamId: string; readonly task: Task } | null>(null)
-  const [removeBusy, setRemoveBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  const [inspectTarget, setInspectTarget] = useState<{ readonly teamId: string; readonly taskId: string } | null>(null)
-  const [taskDiff, setTaskDiff] = useState<TaskDiffResult | null>(null)
-  const [loadingDiff, setLoadingDiff] = useState(false)
-  const [diffError, setDiffError] = useState<string | null>(null)
-  const [collapsedTeamIds, setCollapsedTeamIds] = useState<Readonly<Record<string, boolean>>>({})
-  const [filtersByTeamId, setFiltersByTeamId] = useState<Readonly<Record<string, ProjectTaskFilter>>>({})
+  const { selector, visible, collapsed, toggle } = useBoardProjects(snapshots, activeTeamId, s => s.tasks.length)
+  const [filters, setFilters] = useState<Record<string, ProjectTaskFilter>>({})
+  const [panel, setPanel] = useState<Panel>()
+  const [busy, setBusy] = useState<{ teamId: string; taskId: string; action: Action }>()
+  const [error, setError] = useState<string>()
+  const current = snapshots.find(s => s.team.id === panel?.teamId)
+  const task = panel && panel.kind !== 'create' ? current?.tasks.find(t => t.id === panel.taskId) : undefined
+  const creating = panel?.kind === 'create'
+  const close = () => { setPanel(undefined); setError(undefined) }
+  const initial = visible.find(s => s.team.id === activeTeamId) ?? visible[0]
 
-  const toggleProjectCollapsed = (teamId: string) => {
-    setCollapsedTeamIds(prev => ({ ...prev, [teamId]: !prev[teamId] }))
+  function merging(item: Task) {
+    return busy?.teamId === item.teamId && busy.taskId === item.id &&
+      (busy.action === 'merge' || busy.action === 'approveMerge')
   }
-
-  const setProjectFilter = (teamId: string, next: ProjectTaskFilter) => {
-    setFiltersByTeamId(prev => ({ ...prev, [teamId]: next }))
-  }
-
-  const visibleSnapshots =
-    filterTeamId === '__all__'
-      ? snapshots
-      : snapshots.filter(s => s.team.id === filterTeamId)
-
-  const defaultCreateTeamId =
-    (filterTeamId !== '__all__' ? snapshots.find(s => s.team.id === filterTeamId)?.team.id : undefined) ??
-    activeTeamId ??
-    snapshots[0]?.team.id ??
-    ''
-
-  const createTarget = snapshots.find(s => s.team.id === modalTeamId) ?? snapshots[0]
-  const createActiveMembers = createTarget ? createTarget.members.filter(m => m.state !== 'archived') : []
 
   useEffect(() => {
-    if (!createOpen) return
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !creating) {
-        setCreateOpen(false)
+    if (panel && (!current || (panel.kind !== 'create' && !task) ||
+      (panel.kind === 'remove' && task?.status !== 'paused'))) {
+      setPanel(undefined)
+    }
+  }, [panel, current, task])
+
+  async function run(item: Task, action: Action, confirmed = false) {
+    if (busy) return
+    const target = { teamId: item.teamId, taskId: item.id }
+    setError(undefined)
+    if (action === 'remove' && !confirmed) {
+      setPanel({ kind: 'remove', ...target })
+      return
+    }
+    setBusy({ ...target, action })
+    try {
+      switch (action) {
+        case 'remove':
+          if (item.status !== 'paused' || !api.deleteTask) return
+          await api.deleteTask(target)
+          break
+        case 'merge':
+          if (!api.mergeTaskToMain) return
+          await api.mergeTaskToMain(target)
+          break
+        case 'approve':
+        case 'approveMerge':
+        case 'reject':
+          await api.reviewTask({
+            ...target, approved: action !== 'reject',
+            note: t(action === 'reject' ? 'tasksChangesRequestedNote' : 'tasksApprovedNote'),
+            ...(action === 'approveMerge' ? { mergeToMain: true } : {}),
+          })
+          break
+        case 'wake':
+          await api.updateTask({ ...target, wakeOwner: true,
+            ...(item.status === 'blocked' ? { status: 'in_progress' as const } : {}) })
+          break
+        default: {
+          const statuses = { start: 'in_progress', resume: 'in_progress', pause: 'paused', submit: 'review', done: 'done' } as const
+          await api.updateTask({ ...target, status: statuses[action] })
+        }
       }
-    }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [createOpen, creating])
-
-  useEffect(() => {
-    if (!inspectTarget) return
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setInspectTarget(null)
-    }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [inspectTarget])
-
-  useEffect(() => {
-    if (!inspectTarget) {
-      setTaskDiff(null)
-      setDiffError(null)
-      setLoadingDiff(false)
-      return
-    }
-    const targetSnap = snapshots.find(s => s.team.id === inspectTarget.teamId)
-    const targetTask = targetSnap?.tasks.find(item => item.id === inspectTarget.taskId)
-    const shouldFetchDiff = Boolean(
-      targetTask &&
-        (targetTask.verificationEvidence ||
-          isTaskMergeableToMain(targetTask, targetSnap?.workspaceIsGitRepo) ||
-          getTaskDisplayBranch(targetTask, targetSnap?.workspaceIsGitRepo)),
-    )
-    if (!shouldFetchDiff || typeof api.getTaskDiff !== 'function') {
-      setTaskDiff(null)
-      setDiffError(null)
-      setLoadingDiff(false)
-      return
-    }
-    let cancelled = false
-    setLoadingDiff(true)
-    setDiffError(null)
-    void api
-      .getTaskDiff({ teamId: inspectTarget.teamId, taskId: inspectTarget.taskId })
-      .then(res => {
-        if (!cancelled) setTaskDiff(res)
-      })
-      .catch(err => {
-        if (!cancelled) setDiffError(err instanceof Error ? err.message : String(err))
-      })
-      .finally(() => {
-        if (!cancelled) setLoadingDiff(false)
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [api, inspectTarget, snapshots])
-
-  const openCreateModal = () => {
-    setModalTeamId(defaultCreateTeamId)
-    setTitle('')
-    setDescription('')
-    setAcceptance('')
-    setOwnerId('')
-    setReviewerId('')
-    setModalError(null)
-    setCreateOpen(true)
-  }
-
-  const closeCreateModal = () => {
-    if (creating) return
-    setCreateOpen(false)
-    setModalError(null)
-  }
-
-  const formatActor = (snap: TeamSnapshot, actorId?: string): string => {
-    if (!actorId) return t('tasksUnassigned')
-    if (actorId === HUMAN_ACTOR_ID) return t('humanMemberLabel')
-    const m = snap.members.find(item => item.id === actorId)
-    return m ? `@${m.handle}` : actorId
-  }
-
-  const handleCreate = async (e: React.FormEvent) => {
-    e.preventDefault()
-    if (!createTarget || !title.trim() || creating) return
-    if (ownerId && reviewerId && ownerId === reviewerId) {
-      setModalError(t('tasksSameOwnerReviewerError'))
-      return
-    }
-    setModalError(null)
-    setCreating(true)
-    try {
-      await api.createTask({
-        teamId: createTarget.team.id,
-        title: title.trim(),
-        description: description.trim(),
-        acceptance: acceptance.trim(),
-        ...(ownerId ? { ownerMemberId: ownerId } : {}),
-        ...(reviewerId ? { reviewerMemberId: reviewerId } : {}),
-      })
-      setCreateOpen(false)
-      setTitle('')
-      setDescription('')
-      setAcceptance('')
-      setOwnerId('')
-      setReviewerId('')
-      await onRefresh(createTarget.team.id)
-    } catch (err) {
-      setModalError(err instanceof Error ? err.message : String(err))
-    } finally {
-      setCreating(false)
-    }
-  }
-
-  const handleMoveTask = async (teamId: string, task: Task, status: TaskStatus) => {
-    setError(null)
-    setBusyTaskId(task.id)
-    try {
-      await api.updateTask({ teamId, taskId: task.id, status })
-      await onRefresh(teamId)
+      close()
+      await onRefresh(target.teamId)
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     } finally {
-      setBusyTaskId(null)
+      setBusy(undefined)
     }
   }
 
-  const handleWakeTaskOwner = async (teamId: string, task: Task) => {
-    setError(null)
-    setBusyTaskId(task.id)
-    try {
-      await api.updateTask({
-        teamId,
-        taskId: task.id,
-        ...(task.status === 'blocked' ? { status: 'in_progress' as TaskStatus } : {}),
-        wakeOwner: true,
-      })
-      await onRefresh(teamId)
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
-    } finally {
-      setBusyTaskId(null)
-    }
-  }
-
-  const handleConfirmRemoveTask = async () => {
-    if (!removingTask || typeof api.deleteTask !== 'function') return
-    setError(null)
-    setRemoveBusy(true)
-    try {
-      await api.deleteTask({ teamId: removingTask.teamId, taskId: removingTask.task.id })
-      setRemovingTask(null)
-      await onRefresh(removingTask.teamId)
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
-    } finally {
-      setRemoveBusy(false)
-    }
-  }
-
-  const handleReview = async (teamId: string, taskId: string, approved: boolean, mergeToMain = false) => {
-    setError(null)
-    setBusyTaskId(taskId)
-    try {
-      await api.reviewTask({
-        teamId,
-        taskId,
-        approved,
-        note: approved ? t('tasksApprovedNote') : t('tasksChangesRequestedNote'),
-        ...(mergeToMain ? { mergeToMain: true } : {}),
-      })
-      await onRefresh(teamId)
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
-    } finally {
-      setBusyTaskId(null)
-    }
-  }
-
-  const handleMergeToMain = async (teamId: string, taskId: string) => {
-    if (typeof api.mergeTaskToMain !== 'function') return
-    setError(null)
-    setBusyTaskId(taskId)
-    try {
-      await api.mergeTaskToMain({ teamId, taskId })
-      await onRefresh(teamId)
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
-    } finally {
-      setBusyTaskId(null)
-    }
+  function created(teamId: string) {
+    close()
+    if (!visible.some(s => s.team.id === teamId)) selector.onSelectTeam(teamId)
+    if (collapsed[teamId]) toggle(teamId)
+    void onRefresh(teamId).catch(err => setError(String(err)))
   }
 
   return (
-    <div className={styles.shell}>
-      <header className={styles.header}>
-        <div className={styles.headerGroup}>
-          <h3 style={{ margin: 0 }}>{t('tabTasks')}</h3>
-          <label htmlFor="tc-tasks-project-filter" className={styles.muted}>
-            {t('projectFilterLabel')}
-          </label>
-          <select
-            id="tc-tasks-project-filter"
-            className={styles.teamSelect}
-            value={filterTeamId}
-            onChange={e => setFilterTeamId(e.target.value)}
-          >
-            <option value="__all__">{t('allProjectsOption')} ({snapshots.length})</option>
-            {snapshots.map(s => (
-              <option key={s.team.id} value={s.team.id}>
-                {s.team.name} ({s.tasks.length})
-              </option>
-            ))}
-          </select>
-        </div>
-        {snapshots.length > 0 && (
-          <div className={styles.headerGroup}>
-            <button
-              type="button"
-              className={`${styles.btn} ${styles.btnPrimary}`}
-              onClick={openCreateModal}
-            >
-              + {t('tasksCreateBtn')}
-            </button>
-          </div>
-        )}
-      </header>
-
-      <div className={styles.content}>
-        {error && (
-          <div className={styles.card} style={{ borderColor: 'var(--dsw-alias-state-error-primary, #cf222e)' }}>
-            <p style={{ color: 'var(--dsw-alias-state-error-primary, #cf222e)', margin: 0 }}>{error}</p>
-          </div>
-        )}
-
-        {visibleSnapshots.map(snap => {
-          const isCollapsed = Boolean(collapsedTeamIds[snap.team.id])
-          const projectFilter = filtersByTeamId[snap.team.id] ?? EMPTY_PROJECT_TASK_FILTER
-          const filteredTasks = snap.tasks.filter(task => matchesProjectTaskFilter(task, projectFilter))
-          const colCounts = COLUMNS.map(col => ({
-            col,
-            items: filteredTasks.filter(
-              task =>
-                task.status === col.status ||
-                (col.status === 'in_progress' && (task.status === 'blocked' || task.status === 'paused')),
-            ),
-          }))
-          return (
-          <section key={snap.team.id} data-tc-tasks-project={snap.team.id} style={{ marginBottom: 18 }}>
-            <div
-              className={styles.tcProjectSectionHeader}
-              onClick={() => toggleProjectCollapsed(snap.team.id)}
-            >
-              <button
-                type="button"
-                className={styles.tcProjectSectionToggle}
-                aria-expanded={!isCollapsed}
-                aria-label={t('tasksProjectToggleAria', { name: snap.team.name })}
-                onClick={e => {
-                  e.stopPropagation()
-                  toggleProjectCollapsed(snap.team.id)
-                }}
-              >
-                <span aria-hidden="true" style={{ fontSize: 12, width: 12, display: 'inline-block' }}>
-                  {isCollapsed ? '▸' : '▾'}
-                </span>
-                <h4 style={{ margin: 0, whiteSpace: 'nowrap' }}>📁 {snap.team.name}</h4>
-                <span className={styles.muted} style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                  {snap.team.workspacePath}
-                </span>
-              </button>
-              <div className={styles.row} style={{ gap: 6, flexShrink: 0 }}>
-                {isCollapsed ? (
-                  colCounts.map(({ col, items }) => (
-                    <span key={col.status} className={styles.badge}>
-                      {t(col.labelKey)} {items.length}
+    <ProjectPage title={t('tabTasks')} selectId="tc-tasks-project-filter" {...selector}
+      disableProjectSelect={!!panel}
+      headerAction={initial && (
+        <button type="button" className={ui.primary} disabled={!!panel || !!busy}
+          onClick={() => { setError(undefined); setPanel({ kind: 'create', teamId: initial.team.id }) }}>
+          + {t('tasksCreateBtn')}
+        </button>
+      )}>
+      <div className={board.stage}>
+        <div className={ui.scroll}>
+          {error && !panel && <div className={board.error} role="alert">{error}</div>}
+          {visible.map(snap => {
+            const id = snap.team.id
+            const filter = filters[id] ?? EMPTY_PROJECT_TASK_FILTER
+            const tasks = snap.tasks.filter(item => matchesProjectTaskFilter(item, filter))
+            const lanes = columns.map(col => ({
+              ...col,
+              items: tasks.filter(item => item.status === col.status ||
+                (col.status === 'in_progress' && (item.status === 'blocked' || item.status === 'paused'))),
+            }))
+            return (
+              <section className={board.group} key={id} data-tc-tasks-project={id}>
+                <ProjectBar team={snap.team} label={t('tasksProjectToggleAria', { name: snap.team.name })}
+                  collapsed={!!collapsed[id]} onToggle={() => toggle(id)}>
+                  {collapsed[id] ? lanes.map(col => (
+                    <span key={col.status} className={ui.tag} data-tone={col.tone}>
+                      {t(col.label)} {col.items.length}
                     </span>
-                  ))
-                ) : (
-                  <ProjectTaskFilters
-                    teamId={snap.team.id}
-                    teamName={snap.team.name}
-                    members={snap.members}
-                    filter={projectFilter}
-                    onChange={next => setProjectFilter(snap.team.id, next)}
-                  />
-                )}
-                <button
-                  type="button"
-                  className={styles.btn}
-                  style={{ padding: '2px 8px', fontSize: 11.5 }}
-                  aria-expanded={!isCollapsed}
-                  onClick={e => {
-                    e.stopPropagation()
-                    toggleProjectCollapsed(snap.team.id)
-                  }}
-                >
-                  {isCollapsed ? t('tasksProjectExpand') : t('tasksProjectCollapse')}
-                </button>
-              </div>
-            </div>
-
-            {!isCollapsed && (
-            <div className={styles.kanban}>
-              {colCounts.map(({ col, items }) => {
-                return (
-                  <div key={col.status} className={`${styles.card} ${styles.kanbanCol}`} data-tc-kanban-col={col.status}>
-                    <h4 className={styles.kanbanColHeader}>
-                      {t(col.labelKey)} ({items.length})
-                    </h4>
-                    <div className={styles.kanbanColBody}>
-                    {items.map(task => {
-                      const needsHumanConfirm =
-                        task.status === 'review' &&
-                        (!task.reviewerMemberId || task.reviewerMemberId === HUMAN_ACTOR_ID)
-                      const ownedByHuman = task.ownerMemberId === HUMAN_ACTOR_ID
-                      const ownerMember =
-                        task.ownerMemberId && task.ownerMemberId !== HUMAN_ACTOR_ID
-                          ? snap.members.find(m => m.id === task.ownerMemberId)
-                          : undefined
-                      const canWakeIdleOwner = Boolean(
-                        ownerMember &&
-                          ownerMember.state !== 'running' &&
-                          ownerMember.state !== 'provisioning' &&
-                          ownerMember.state !== 'waiting_approval' &&
-                          ownerMember.state !== 'paused' &&
-                          ownerMember.state !== 'archived' &&
-                          !ownerMember.activeRunId &&
-                          !(ownerMember.pendingQueueCount && ownerMember.pendingQueueCount > 0),
-                      )
-                      const displayBranch = getTaskDisplayBranch(task, snap.workspaceIsGitRepo)
-                      const hasMergeableGitRef = isTaskMergeableToMain(task, snap.workspaceIsGitRepo)
-                      const isTaskBusy = busyTaskId === task.id
-
-                      return (
-                        <div
-                          key={task.id}
-                          className={`${styles.card} ${styles.tcTaskCard}`}
-                          data-task-card={task.id}
-                          style={{
-                            borderColor: needsHumanConfirm
-                              ? 'var(--dsw-alias-state-warn-primary, #9a6700)'
-                              : task.status === 'paused'
-                                ? 'var(--dsw-alias-border-l3, #d0d7de)'
-                                : undefined,
-                            opacity: task.status === 'paused' ? 0.88 : undefined,
-                          }}
-                          onClick={() => setInspectTarget({ teamId: snap.team.id, taskId: task.id })}
-                        >
-                          <div className={styles.row} style={{ justifyContent: 'space-between', alignItems: 'flex-start', gap: 6 }}>
-                            <strong className={styles.tcTaskCardTitle} title={task.title}>
-                              {task.title}
-                            </strong>
-                            <div className={styles.row} style={{ gap: 4, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
-                              {task.kind === 'review_merge' && (
-                                <span className={`${styles.badge} ${styles.badgeSuccess}`}>{t('tasksReviewMergeBadge')}</span>
-                              )}
-                              {task.mergeCommitSha && (
-                                <span className={`${styles.badge} ${styles.badgeSuccess}`}>{t('tasksMergedBadge')}</span>
-                              )}
-                              {task.stage && task.stage !== 'review_merge' && (
-                                <span className={styles.badge}>{t('tasksStageBadge', { stage: task.stage })}</span>
-                              )}
-                              {task.rejectionCount && task.rejectionCount > 0 && (
-                                <span className={`${styles.badge} ${styles.badgeWarn}`}>
-                                  {t('tasksRejectionsBadge', { count: task.rejectionCount })}
-                                </span>
-                              )}
-                              {task.status === 'paused' && (
-                                <span className={`${styles.badge} ${styles.badgeWarn}`}>{t('tasksPausedBadge')}</span>
-                              )}
-                              {task.status === 'blocked' && (
-                                <span className={`${styles.badge} ${styles.badgeDanger}`}>{t('tasksBlockedBadge')}</span>
-                              )}
-                              {needsHumanConfirm && (
-                                <span className={`${styles.badge} ${styles.badgeWarn}`}>{t('taskNeedsHumanConfirm')}</span>
-                              )}
-                            </div>
-                          </div>
-                          {task.description && (
-                            <p className={`${styles.muted} ${styles.tcTaskCardDesc}`}>
-                              {task.description}
-                            </p>
-                          )}
-                          <div className={styles.tcTaskCardMeta}>
-                            <span className={styles.muted}>
-                              {t('tasksOwnerLine', { owner: formatActor(snap, task.ownerMemberId) })}
-                            </span>
-                            <span className={styles.muted}>·</span>
-                            <span className={styles.muted}>
-                              {t('tasksReviewerLine', { reviewer: formatActor(snap, task.reviewerMemberId) })}
-                            </span>
-                            {task.dependsOn && task.dependsOn.length > 0 && (
-                              <span className={styles.badge}>
-                                {t('tasksCardDepsCount', { count: task.dependsOn.length })}
-                              </span>
-                            )}
-                            {task.artifacts && task.artifacts.length > 0 && (
-                              <span className={styles.badge}>
-                                {t('tasksCardArtifactsCount', { count: task.artifacts.length })}
-                              </span>
-                            )}
-                            {displayBranch && (
-                              <span className={`${styles.badge} ${styles.mono}`}>
-                                {displayBranch}
-                                {(task.sourceCommitSha ?? task.commitSha)
-                                  ? ` @ ${(task.sourceCommitSha ?? task.commitSha)!.slice(0, 7)}`
-                                  : ''}
-                              </span>
-                            )}
-                            {task.mergeCommitSha && (
-                              <span className={`${styles.badge} ${styles.mono}`}>
-                                {t('tasksMergeCommitLine', { sha: task.mergeCommitSha.slice(0, 8) })}
-                              </span>
-                            )}
-                          </div>
-
-                          {task.verificationEvidence && (
-                            <div className={styles.tcTrustBadgeRow}>
-                              {task.verificationEvidence.commands && task.verificationEvidence.commands.length > 0 && (
-                                <span
-                                  className={`${styles.badge} ${
-                                    task.verificationEvidence.allPassed ? styles.badgeSuccess : styles.badgeDanger
-                                  }`}
-                                >
-                                  {t(
-                                    task.verificationEvidence.allPassed
-                                      ? 'tasksEvidenceBadgePass'
-                                      : 'tasksEvidenceBadgeFail',
-                                    {
-                                      passed: task.verificationEvidence.commands.filter(c => c.passed).length,
-                                      total: task.verificationEvidence.commands.length,
-                                    },
-                                  )}
-                                </span>
-                              )}
-                              {task.verificationEvidence.diffStat && (
-                                <span
-                                  className={`${styles.badge} ${
-                                    task.verificationEvidence.diffStat.insertions +
-                                      task.verificationEvidence.diffStat.deletions >
-                                    500
-                                      ? styles.badgeWarn
-                                      : ''
-                                  }`}
-                                >
-                                  {t('tasksEvidenceBadgeDiff', {
-                                    files: task.verificationEvidence.diffStat.filesChanged,
-                                    ins: task.verificationEvidence.diffStat.insertions,
-                                    del: task.verificationEvidence.diffStat.deletions,
-                                  })}
-                                </span>
-                              )}
-                              {task.verificationEvidence.checklist && task.verificationEvidence.checklist.length > 0 && (
-                                <span
-                                  className={`${styles.badge} ${
-                                    task.verificationEvidence.checklist.some(i => i.status === 'fail')
-                                      ? styles.badgeDanger
-                                      : task.verificationEvidence.checklist.some(i => i.status === 'warn')
-                                        ? styles.badgeWarn
-                                        : styles.badgeSuccess
-                                  }`}
-                                >
-                                  {t('tasksEvidenceBadgeChecklist', {
-                                    passed: task.verificationEvidence.checklist.filter(i => i.status === 'pass').length,
-                                    total: task.verificationEvidence.checklist.length,
-                                  })}
-                                </span>
-                              )}
-                              {task.verificationEvidence.validatorTestFiles &&
-                                task.verificationEvidence.validatorTestFiles.length > 0 && (
-                                  <span className={styles.badge}>
-                                    {t('tasksEvidenceBadgeTests', {
-                                      count: task.verificationEvidence.validatorTestFiles.length,
-                                    })}
-                                  </span>
-                                )}
-                            </div>
-                          )}
-
-                          <div
-                            className={styles.row}
-                            style={{ marginTop: 8, flexWrap: 'wrap', gap: 6 }}
-                            onClick={e => e.stopPropagation()}
-                          >
-                            <button
-                              type="button"
-                              className={styles.btn}
-                              onClick={() => setInspectTarget({ teamId: snap.team.id, taskId: task.id })}
-                            >
-                              {task.verificationEvidence ||
-                              ((task.status === 'review' || task.status === 'done') && hasMergeableGitRef)
-                                ? t('tasksInspectEvidenceBtn')
-                                : t('tasksViewDetailBtn')}
-                            </button>
-
-                            {ownedByHuman && task.status === 'open' && (
-                              <button
-                                type="button"
-                                className={`${styles.btn} ${styles.btnPrimary}`}
-                                onClick={() => void handleMoveTask(snap.team.id, task, 'in_progress')}
-                              >
-                                {t('taskStartWork')}
-                              </button>
-                            )}
-
-                            {(task.status === 'in_progress' || task.status === 'blocked') && (
-                              <>
-                                <button
-                                  type="button"
-                                  className={styles.btn}
-                                  disabled={isTaskBusy}
-                                  onClick={() => void handleMoveTask(snap.team.id, task, 'paused')}
-                                >
-                                  {t('tasksPauseBtn')}
-                                </button>
-                                {ownedByHuman ? (
-                                  <>
-                                    <button
-                                      type="button"
-                                      className={styles.btn}
-                                      disabled={isTaskBusy}
-                                      onClick={() => void handleMoveTask(snap.team.id, task, 'review')}
-                                    >
-                                      {t('taskSubmitReview')}
-                                    </button>
-                                    <button
-                                      type="button"
-                                      className={`${styles.btn} ${styles.btnPrimary}`}
-                                      disabled={isTaskBusy}
-                                      onClick={() => void handleMoveTask(snap.team.id, task, 'done')}
-                                    >
-                                      {t('taskMarkDone')}
-                                    </button>
-                                  </>
-                                ) : (
-                                  <>
-                                    {canWakeIdleOwner && (
-                                      <button
-                                        type="button"
-                                        className={styles.btn}
-                                        disabled={isTaskBusy}
-                                        onClick={() => void handleWakeTaskOwner(snap.team.id, task)}
-                                      >
-                                        {t('tasksWakeOwnerBtn')}
-                                      </button>
-                                    )}
-                                    <button
-                                      type="button"
-                                      className={`${styles.btn} ${styles.btnPrimary}`}
-                                      disabled={isTaskBusy}
-                                      onClick={() => void handleMoveTask(snap.team.id, task, 'done')}
-                                    >
-                                      {t('taskMarkDone')}
-                                    </button>
-                                  </>
-                                )}
-                              </>
-                            )}
-
-                            {task.status === 'paused' && (
-                              <>
-                                <button
-                                  type="button"
-                                  className={`${styles.btn} ${styles.btnPrimary}`}
-                                  disabled={isTaskBusy}
-                                  onClick={() => void handleMoveTask(snap.team.id, task, 'in_progress')}
-                                >
-                                  {t('tasksResumeBtn')}
-                                </button>
-                                {api.deleteTask && (
-                                  <button
-                                    type="button"
-                                    className={`${styles.btn} ${styles.btnDanger}`}
-                                    disabled={isTaskBusy}
-                                    onClick={() => setRemovingTask({ teamId: snap.team.id, task })}
-                                  >
-                                    {t('tasksRemoveBtn')}
-                                  </button>
-                                )}
-                              </>
-                            )}
-
-                            {task.status === 'review' && (
-                              <>
-                                <button
-                                  type="button"
-                                  className={`${styles.btn} ${styles.btnPrimary}`}
-                                  disabled={isTaskBusy}
-                                  onClick={() => void handleReview(snap.team.id, task.id, true, false)}
-                                >
-                                  {t('tasksApprove')}
-                                </button>
-                                {hasMergeableGitRef && !task.mergeCommitSha && (
-                                  <button
-                                    type="button"
-                                    className={`${styles.btn} ${styles.btnPrimary}`}
-                                    disabled={isTaskBusy}
-                                    onClick={() => void handleReview(snap.team.id, task.id, true, true)}
-                                  >
-                                    {isTaskBusy ? t('tasksMerging') : t('tasksApproveAndMerge')}
-                                  </button>
-                                )}
-                                <button
-                                  type="button"
-                                  className={styles.btn}
-                                  disabled={isTaskBusy}
-                                  onClick={() => void handleReview(snap.team.id, task.id, false, false)}
-                                >
-                                  {t('tasksRequestChanges')}
-                                </button>
-                              </>
-                            )}
-
-                            {task.status === 'done' &&
-                              hasMergeableGitRef &&
-                              !task.mergeCommitSha &&
-                              api.mergeTaskToMain && (
-                                <button
-                                  type="button"
-                                  className={`${styles.btn} ${styles.btnPrimary}`}
-                                  disabled={isTaskBusy}
-                                  onClick={() => void handleMergeToMain(snap.team.id, task.id)}
-                                >
-                                  {isTaskBusy ? t('tasksMerging') : t('tasksMergeToMain')}
-                                </button>
-                              )}
-                          </div>
-                        </div>
-                      )
-                    })}
-                    </div>
+                  )) : (
+                    <ProjectTaskFilters teamId={id} teamName={snap.team.name} members={snap.members}
+                      filter={filter} onChange={next => setFilters(prev => ({ ...prev, [id]: next }))} />
+                  )}
+                </ProjectBar>
+                {!collapsed[id] && (
+                  <div className={board.board}>
+                    {lanes.map(col => (
+                      <section key={col.status} className={board.lane} data-tc-kanban-col={col.status}>
+                        <h3 data-tone={col.tone}>
+                          <PageIcon name={col.status} />{t(col.label)}
+                          <span className={ui.tag}>{col.items.length}</span>
+                        </h3>
+                        {!col.items.length && <div className={board.empty}>{t('tasksNoItems')}</div>}
+                        {col.items.map(item => (
+                          <TaskCard key={item.id} task={item} snap={snap} actions={taskActions(item, snap, api)}
+                            busy={!!busy} cardBusy={busy?.teamId === id && busy.taskId === item.id}
+                            merging={merging(item)} run={a => void run(item, a)}
+                            inspect={() => {
+                              setError(undefined)
+                              setPanel({ kind: 'inspect', teamId: id, taskId: item.id })
+                            }} />
+                        ))}
+                      </section>
+                    ))}
                   </div>
-                )
-              })}
+                )}
+              </section>
+            )
+          })}
+        </div>
+        {creating && (
+          <CreateTaskPanel snapshots={snapshots} initialTeamId={panel.teamId}
+            api={api} onClose={close} onCreated={created} />
+        )}
+        {task && current && panel?.kind === 'inspect' && (
+          <TaskPanel key={task.id} busy={!!busy} caption={current.team.name} onClose={close}
+            heading={`${t(task.verificationEvidence ? 'tasksEvidenceModalTitle' : 'tasksDetailModalTitle')}: ${task.title}`}>
+            <TaskDetails task={task} snap={current} api={api} />
+            {error && <div className={board.error} role="alert">{error}</div>}
+            <div className={board.drawerFoot}>
+              <button type="button" className={board.outline} disabled={!!busy} onClick={close}>{t('tasksCloseBtn')}</button>
+              <ActionButtons actions={taskActions(task, current, api)} busy={!!busy} merging={merging(task)}
+                run={a => void run(task, a)} />
             </div>
-            )}
-          </section>
-          )
-        })}
+          </TaskPanel>
+        )}
+        {task && panel?.kind === 'remove' && (
+          <TaskPanel confirm heading={t('tasksRemoveModalTitle')} busy={!!busy} onClose={close}>
+            <p>{t('tasksRemoveModalWarning', { title: task.title })}</p>
+            {error && <div className={board.error} role="alert">{error}</div>}
+            <div className={board.drawerFoot}>
+              <button type="button" disabled={!!busy} onClick={close}>{t('cancel')}</button>
+              <button type="button" className={board.remove} disabled={!!busy || task.status !== 'paused'}
+                onClick={() => void run(task, 'remove', true)}>{t('tasksRemoveConfirmBtn')}</button>
+            </div>
+          </TaskPanel>
+        )}
       </div>
-
-      {removingTask &&
-        createPortal(
-          <div
-            className={styles.modalBackdrop}
-            role="presentation"
-            onClick={e => {
-              if (e.target === e.currentTarget && !removeBusy) setRemovingTask(null)
-            }}
-          >
-            <div
-              className={styles.modalDialog}
-              role="dialog"
-              aria-modal="true"
-              aria-labelledby="tc-remove-task-modal-title"
-            >
-              <div className={styles.modalHeader}>
-                <h3 id="tc-remove-task-modal-title" style={{ margin: 0, fontSize: 16 }}>
-                  {t('tasksRemoveModalTitle')}
-                </h3>
-              </div>
-              <p className={styles.muted} style={{ margin: '0 0 14px', lineHeight: 1.55 }}>
-                {t('tasksRemoveModalWarning', { title: removingTask.task.title })}
-              </p>
-              <div className={styles.modalFooter}>
-                <button
-                  type="button"
-                  className={styles.btn}
-                  disabled={removeBusy}
-                  onClick={() => setRemovingTask(null)}
-                >
-                  {t('cancel')}
-                </button>
-                <button
-                  type="button"
-                  className={`${styles.btn} ${styles.btnDanger}`}
-                  disabled={removeBusy}
-                  onClick={() => void handleConfirmRemoveTask()}
-                >
-                  {t('tasksRemoveConfirmBtn')}
-                </button>
-              </div>
-            </div>
-          </div>,
-          document.body,
-        )}
-
-      {createOpen &&
-        createTarget &&
-        createPortal(
-          <div
-            className={styles.modalBackdrop}
-            role="presentation"
-            onClick={e => {
-              if (e.target === e.currentTarget) closeCreateModal()
-            }}
-          >
-            <div
-              className={`${styles.modalDialog} ${styles.tcTaskModalDialog}`}
-              role="dialog"
-              aria-modal="true"
-              aria-labelledby="tc-create-task-modal-title"
-            >
-              <div className={styles.modalHeader}>
-                <h3 id="tc-create-task-modal-title" style={{ margin: 0, fontSize: 16 }}>
-                  {t('tasksCreateHeading')}
-                </h3>
-                <button
-                  type="button"
-                  className={styles.tcIconBtn}
-                  aria-label={t('cancel')}
-                  disabled={creating}
-                  onClick={closeCreateModal}
-                >
-                  ✕
-                </button>
-              </div>
-
-              <form onSubmit={handleCreate}>
-                {snapshots.length > 1 ? (
-                  <div className={styles.modalField}>
-                    <label className={styles.tcTaskFieldLabel} htmlFor="tc-task-modal-project">
-                      {t('tasksProjectLabel')}
-                    </label>
-                    <select
-                      id="tc-task-modal-project"
-                      aria-label={t('tasksProjectLabel')}
-                      className={styles.tcTaskSelect}
-                      value={createTarget.team.id}
-                      onChange={e => {
-                        setModalTeamId(e.target.value)
-                        setOwnerId('')
-                        setReviewerId('')
-                        setModalError(null)
-                      }}
-                    >
-                      {snapshots.map(s => (
-                        <option key={s.team.id} value={s.team.id}>
-                          {s.team.name} ({s.team.workspacePath})
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                ) : (
-                  <div className={styles.modalField}>
-                    <span className={styles.tcTaskFieldLabel}>{t('tasksProjectLabel')}</span>
-                    <div className={styles.row} style={{ gap: 8 }}>
-                      <span className={styles.badge}>{createTarget.team.name}</span>
-                      <span className={styles.muted}>{createTarget.team.workspacePath}</span>
-                    </div>
-                  </div>
-                )}
-
-                <div className={styles.modalField}>
-                  <label className={styles.tcTaskFieldLabel} htmlFor="tc-task-modal-title">
-                    {t('tasksTitleAria')} *
-                  </label>
-                  <input
-                    id="tc-task-modal-title"
-                    aria-label={t('tasksTitleAria')}
-                    className={styles.tcTaskInput}
-                    placeholder={t('tasksTitlePlaceholder')}
-                    value={title}
-                    onChange={e => {
-                      setTitle(e.target.value)
-                      setModalError(null)
-                    }}
-                    autoFocus
-                  />
-                </div>
-
-                <div className={styles.tcTaskModalGrid2}>
-                  <div className={styles.modalField}>
-                    <label className={styles.tcTaskFieldLabel} htmlFor="tc-task-modal-owner">
-                      {t('tasksOwnerAria')}
-                    </label>
-                    <select
-                      id="tc-task-modal-owner"
-                      aria-label={t('tasksOwnerAria')}
-                      className={styles.tcTaskSelect}
-                      value={ownerId}
-                      onChange={e => {
-                        setOwnerId(e.target.value)
-                        setModalError(null)
-                      }}
-                    >
-                      <option value="">{t('tasksOwnerOptional')}</option>
-                      <option value={HUMAN_ACTOR_ID}>{t('humanMemberLabel')}</option>
-                      {createActiveMembers.map(m => (
-                        <option key={m.id} value={m.id}>
-                          @{m.handle}
-                          {m.displayName && m.displayName !== m.handle ? ` (${m.displayName})` : ''}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-
-                  <div className={styles.modalField}>
-                    <label className={styles.tcTaskFieldLabel} htmlFor="tc-task-modal-reviewer">
-                      {t('tasksReviewerAria')}
-                    </label>
-                    <select
-                      id="tc-task-modal-reviewer"
-                      aria-label={t('tasksReviewerAria')}
-                      className={styles.tcTaskSelect}
-                      value={reviewerId}
-                      onChange={e => {
-                        setReviewerId(e.target.value)
-                        setModalError(null)
-                      }}
-                    >
-                      <option value="">{t('tasksReviewerOptional')}</option>
-                      <option value={HUMAN_ACTOR_ID}>{t('humanMemberLabel')}</option>
-                      {createActiveMembers.map(m => (
-                        <option key={m.id} value={m.id}>
-                          @{m.handle}
-                          {m.displayName && m.displayName !== m.handle ? ` (${m.displayName})` : ''}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                </div>
-
-                <div className={styles.modalField}>
-                  <label className={styles.tcTaskFieldLabel} htmlFor="tc-task-modal-desc">
-                    {t('tasksDescAria')}
-                  </label>
-                  <textarea
-                    id="tc-task-modal-desc"
-                    aria-label={t('tasksDescAria')}
-                    className={styles.tcTaskTextarea}
-                    rows={5}
-                    placeholder={t('tasksDescPlaceholder')}
-                    value={description}
-                    onChange={e => setDescription(e.target.value)}
-                  />
-                </div>
-
-                <div className={styles.modalField}>
-                  <label className={styles.tcTaskFieldLabel} htmlFor="tc-task-modal-acceptance">
-                    {t('tasksAcceptanceAria')}
-                  </label>
-                  <textarea
-                    id="tc-task-modal-acceptance"
-                    aria-label={t('tasksAcceptanceAria')}
-                    className={`${styles.tcTaskTextarea} ${styles.tcTaskTextareaCompact}`}
-                    rows={4}
-                    placeholder={t('tasksAcceptancePlaceholder')}
-                    value={acceptance}
-                    onChange={e => setAcceptance(e.target.value)}
-                  />
-                </div>
-
-                {modalError && (
-                  <p style={{ color: 'var(--dsw-alias-state-error-primary, #cf222e)', margin: '0 0 8px' }}>
-                    {modalError}
-                  </p>
-                )}
-
-                <div className={styles.modalFooter}>
-                  <button
-                    type="button"
-                    className={styles.btn}
-                    disabled={creating}
-                    onClick={closeCreateModal}
-                  >
-                    {t('cancel')}
-                  </button>
-                  <button
-                    type="submit"
-                    className={`${styles.btn} ${styles.btnPrimary}`}
-                    disabled={!title.trim() || creating}
-                  >
-                    {creating ? t('tasksCreatingBtn') : t('tasksCreateBtn')}
-                  </button>
-                </div>
-              </form>
-            </div>
-          </div>,
-          document.body,
-        )}
-
-      {inspectTarget &&
-        (() => {
-          const inspectSnap = snapshots.find(s => s.team.id === inspectTarget.teamId)
-          const inspectTask = inspectSnap?.tasks.find(item => item.id === inspectTarget.taskId)
-          if (!inspectSnap || !inspectTask) return null
-          const ev = inspectTask.verificationEvidence
-          const commands = ev?.commands ?? []
-          const passedCmds = commands.filter(c => c.passed).length
-          const checklist = ev?.checklist ?? []
-          const passedChecklist = checklist.filter(c => c.status === 'pass').length
-          const effectiveDiffStat = taskDiff?.diffStat ?? ev?.diffStat
-          const totalDiffLines = effectiveDiffStat
-            ? effectiveDiffStat.insertions + effectiveDiffStat.deletions
-            : 0
-          const inspectDisplayBranch = getTaskDisplayBranch(inspectTask, inspectSnap.workspaceIsGitRepo)
-          const hasMergeable = isTaskMergeableToMain(inspectTask, inspectSnap.workspaceIsGitRepo)
-          const inspectOwnedByHuman = inspectTask.ownerMemberId === HUMAN_ACTOR_ID
-          const inspectOwnerMember =
-            inspectTask.ownerMemberId && inspectTask.ownerMemberId !== HUMAN_ACTOR_ID
-              ? inspectSnap.members.find(m => m.id === inspectTask.ownerMemberId)
-              : undefined
-          const inspectCanWakeIdleOwner = Boolean(
-            inspectOwnerMember &&
-              inspectOwnerMember.state !== 'running' &&
-              inspectOwnerMember.state !== 'provisioning' &&
-              inspectOwnerMember.state !== 'waiting_approval' &&
-              inspectOwnerMember.state !== 'paused' &&
-              inspectOwnerMember.state !== 'archived' &&
-              !inspectOwnerMember.activeRunId &&
-              !(inspectOwnerMember.pendingQueueCount && inspectOwnerMember.pendingQueueCount > 0),
-          )
-          const isInspectBusy = busyTaskId === inspectTask.id
-
-          return createPortal(
-            <div
-              className={styles.modalBackdrop}
-              role="presentation"
-              onClick={e => {
-                if (e.target === e.currentTarget) setInspectTarget(null)
-              }}
-            >
-              <div
-                className={`${styles.modalDialog} ${styles.tcEvidenceModalDialog}`}
-                role="dialog"
-                aria-modal="true"
-                aria-labelledby="tc-evidence-modal-title"
-              >
-                <div className={styles.modalHeader}>
-                  <div style={{ minWidth: 0, flex: 1 }}>
-                    <h3 id="tc-evidence-modal-title" style={{ margin: 0, fontSize: 16, wordBreak: 'break-word' }}>
-                      {ev ? `${t('tasksEvidenceModalTitle')}: ` : `${t('tasksDetailModalTitle')}: `}
-                      {inspectTask.title}
-                    </h3>
-                    <div className={styles.row} style={{ marginTop: 6, gap: 6, flexWrap: 'wrap' }}>
-                      <span
-                        className={`${styles.badge} ${
-                          inspectTask.status === 'done'
-                            ? styles.badgeSuccess
-                            : inspectTask.status === 'blocked'
-                              ? styles.badgeDanger
-                              : inspectTask.status === 'paused' || inspectTask.status === 'review'
-                                ? styles.badgeWarn
-                                : ''
-                        }`}
-                      >
-                        {formatTaskStatus(t, inspectTask.status)}
-                      </span>
-                      {inspectTask.kind === 'review_merge' && (
-                        <span className={`${styles.badge} ${styles.badgeSuccess}`}>{t('tasksReviewMergeBadge')}</span>
-                      )}
-                      {inspectTask.stage && inspectTask.stage !== 'review_merge' && (
-                        <span className={styles.badge}>{t('tasksStageBadge', { stage: inspectTask.stage })}</span>
-                      )}
-                      {inspectTask.mergeCommitSha && (
-                        <span className={`${styles.badge} ${styles.badgeSuccess}`}>{t('tasksMergedBadge')}</span>
-                      )}
-                      {inspectTask.rejectionCount && inspectTask.rejectionCount > 0 && (
-                        <span className={`${styles.badge} ${styles.badgeWarn}`}>
-                          {t('tasksRejectionsBadge', { count: inspectTask.rejectionCount })}
-                        </span>
-                      )}
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    className={styles.tcIconBtn}
-                    aria-label={t('tasksCloseBtn')}
-                    onClick={() => setInspectTarget(null)}
-                  >
-                    ✕
-                  </button>
-                </div>
-
-                <div className={styles.tcEvidenceModalBody}>
-                  <div className={styles.tcEvidenceSection}>
-                    <div className={styles.tcTaskDetailMetaGrid}>
-                      <div className={styles.muted}>
-                        {t('tasksOwnerLine', { owner: formatActor(inspectSnap, inspectTask.ownerMemberId) })}
-                      </div>
-                      <div className={styles.muted}>
-                        {t('tasksReviewerLine', { reviewer: formatActor(inspectSnap, inspectTask.reviewerMemberId) })}
-                      </div>
-                      <div className={styles.muted}>
-                        {t('tasksDetailMetaMode', { mode: inspectTask.workspaceMode })}
-                      </div>
-                      <div className={styles.muted}>
-                        {t('tasksDetailMetaUpdated', {
-                          time: new Date(inspectTask.updatedAt).toLocaleString(),
-                        })}
-                      </div>
-                      {inspectDisplayBranch && (
-                        <div className={styles.mono}>
-                          {t('tasksBranchLine', {
-                            branch: `${inspectDisplayBranch}${
-                              (inspectTask.sourceCommitSha ?? inspectTask.commitSha)
-                                ? ` @ ${(inspectTask.sourceCommitSha ?? inspectTask.commitSha)!.slice(0, 10)}`
-                                : ''
-                            }`,
-                          })}
-                        </div>
-                      )}
-                      {inspectTask.mergeCommitSha && (
-                        <div className={styles.mono}>
-                          {t('tasksMergeCommitLine', { sha: inspectTask.mergeCommitSha.slice(0, 10) })}
-                        </div>
-                      )}
-                    </div>
-                  </div>
-
-                  <div className={styles.tcEvidenceSection}>
-                    <h4 className={styles.tcEvidenceSectionTitle}>{t('tasksDetailDescHeading')}</h4>
-                    {inspectTask.description ? (
-                      <div className={styles.tcTaskDetailPre}>{inspectTask.description}</div>
-                    ) : (
-                      <p className={styles.muted} style={{ margin: 0 }}>
-                        {t('tasksDetailNoDesc')}
-                      </p>
-                    )}
-                  </div>
-
-                  {inspectTask.acceptance && (
-                    <div className={styles.tcEvidenceSection}>
-                      <h4 className={styles.tcEvidenceSectionTitle}>{t('tasksDetailAcceptanceHeading')}</h4>
-                      <div className={styles.tcTaskDetailPre}>{inspectTask.acceptance}</div>
-                    </div>
-                  )}
-
-                  {inspectTask.dependsOn && inspectTask.dependsOn.length > 0 && (
-                    <div className={styles.tcEvidenceSection}>
-                      <h4 className={styles.tcEvidenceSectionTitle}>
-                        {t('tasksCardDepsCount', { count: inspectTask.dependsOn.length })}
-                      </h4>
-                      <ul className={styles.tcTaskArtifactList}>
-                        {inspectTask.dependsOn.map(depId => {
-                          const depTask = inspectSnap.tasks.find(tk => tk.id === depId)
-                          return (
-                            <li key={depId} className={styles.mono}>
-                              {depTask ? `${depTask.title} (${depId})` : depId}
-                            </li>
-                          )
-                        })}
-                      </ul>
-                    </div>
-                  )}
-
-                  {inspectTask.artifacts && inspectTask.artifacts.length > 0 && (
-                    <div className={styles.tcEvidenceSection}>
-                      <h4 className={styles.tcEvidenceSectionTitle}>
-                        {t('tasksCardArtifactsCount', { count: inspectTask.artifacts.length })}
-                      </h4>
-                      <ul className={`${styles.tcTaskArtifactList} ${styles.mono}`}>
-                        {inspectTask.artifacts.map(art => (
-                          <li key={art}>{art}</li>
-                        ))}
-                      </ul>
-                    </div>
-                  )}
-
-                  {ev?.auditSummary && (
-                    <div className={styles.tcEvidenceSection}>
-                      <h4 className={styles.tcEvidenceSectionTitle}>{t('tasksEvidenceSummaryHeading')}</h4>
-                      <div style={{ whiteSpace: 'pre-wrap', fontSize: 13 }}>{ev.auditSummary}</div>
-                    </div>
-                  )}
-
-                  {ev?.risks && ev.risks.length > 0 && (
-                    <div className={styles.tcEvidenceSection}>
-                      <h4 className={styles.tcEvidenceSectionTitle}>{t('tasksEvidenceRisksHeading')}</h4>
-                      <ul style={{ margin: 0, paddingLeft: 18, fontSize: 12.5 }}>
-                        {ev.risks.map((risk, idx) => (
-                          <li key={idx}>{risk}</li>
-                        ))}
-                      </ul>
-                    </div>
-                  )}
-
-                  {checklist.length > 0 && (
-                    <div className={styles.tcEvidenceSection}>
-                      <h4 className={styles.tcEvidenceSectionTitle}>
-                        {t('tasksEvidenceChecklistHeading', { passed: passedChecklist, total: checklist.length })}
-                      </h4>
-                      {checklist.map((entry, idx) => (
-                        <div key={idx} className={styles.tcChecklistRow}>
-                          <span aria-hidden="true">
-                            {entry.status === 'pass' ? '✅' : entry.status === 'warn' ? '⚠️' : '❌'}
-                          </span>
-                          <div style={{ flex: 1 }}>
-                            <div>
-                              <strong>{entry.item}</strong>
-                            </div>
-                            {entry.evidence && <div className={styles.muted}>{entry.evidence}</div>}
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-
-                  {(commands.length > 0 || (ev?.validatorTestFiles && ev.validatorTestFiles.length > 0)) && (
-                    <div className={styles.tcEvidenceSection}>
-                      <h4 className={styles.tcEvidenceSectionTitle}>
-                        {t('tasksEvidenceCommandsHeading', { passed: passedCmds, total: commands.length })}
-                      </h4>
-                      {ev?.validatorTestFiles && ev.validatorTestFiles.length > 0 && (
-                        <div className={styles.mono} style={{ marginBottom: 8 }}>
-                          {t('tasksEvidenceValidatorTests', { files: ev.validatorTestFiles.join(', ') })}
-                        </div>
-                      )}
-                      {commands.map((cmd, idx) => (
-                        <div key={idx} className={styles.tcVerifyCmdItem}>
-                          <div className={styles.row} style={{ justifyContent: 'space-between' }}>
-                            <code className={styles.mono}>{cmd.command}</code>
-                            <div className={styles.row} style={{ gap: 6 }}>
-                              <span
-                                className={`${styles.badge} ${cmd.passed ? styles.badgeSuccess : styles.badgeDanger}`}
-                              >
-                                exit {cmd.exitCode}
-                              </span>
-                              <span className={styles.muted}>{cmd.durationMs}ms</span>
-                            </div>
-                          </div>
-                          {cmd.outputTail && (
-                            <details style={{ marginTop: 6 }}>
-                              <summary className={styles.muted} style={{ cursor: 'pointer' }}>
-                                output tail
-                              </summary>
-                              <pre className={`${styles.pre} ${styles.mono}`} style={{ marginTop: 4 }}>
-                                {cmd.outputTail}
-                              </pre>
-                            </details>
-                          )}
-                        </div>
-                      ))}
-                    </div>
-                  )}
-
-                  {(hasMergeable || effectiveDiffStat) && (
-                    <div className={styles.tcEvidenceSection}>
-                      <div className={styles.row} style={{ justifyContent: 'space-between', marginBottom: 6 }}>
-                        <h4 className={styles.tcEvidenceSectionTitle} style={{ margin: 0 }}>
-                          {effectiveDiffStat
-                            ? t('tasksEvidenceDiffHeading', {
-                                files: effectiveDiffStat.filesChanged,
-                                ins: effectiveDiffStat.insertions,
-                                del: effectiveDiffStat.deletions,
-                              })
-                            : t('tasksEvidenceDiffGenericHeading')}
-                        </h4>
-                        {totalDiffLines > 500 && (
-                          <span className={`${styles.badge} ${styles.badgeWarn}`}>
-                            {t('tasksEvidenceDiffLargeWarn', { lines: totalDiffLines })}
-                          </span>
-                        )}
-                      </div>
-                      {effectiveDiffStat && effectiveDiffStat.files.length > 0 && (
-                        <div className={styles.mono} style={{ marginBottom: 8, fontSize: 11.5 }}>
-                          {effectiveDiffStat.files.slice(0, 15).map(f => (
-                            <div key={f.path}>
-                              {f.path} (+{f.insertions} / -{f.deletions})
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                      {loadingDiff ? (
-                        <p className={styles.muted}>{t('tasksEvidenceDiffLoading')}</p>
-                      ) : diffError ? (
-                        <p style={{ color: 'var(--dsw-alias-state-error-primary, #cf222e)', margin: 0 }}>
-                          {diffError}
-                        </p>
-                      ) : taskDiff?.diffText ? (
-                        <pre className={styles.tcDiffPre}>{taskDiff.diffText}</pre>
-                      ) : (
-                        <p className={styles.muted} style={{ margin: 0 }}>
-                          {t('tasksEvidenceDiffEmpty')}
-                        </p>
-                      )}
-                    </div>
-                  )}
-                </div>
-
-                <div className={styles.modalFooter} style={{ flexWrap: 'wrap' }}>
-                  <button type="button" className={styles.btn} onClick={() => setInspectTarget(null)}>
-                    {t('tasksCloseBtn')}
-                  </button>
-
-                  {inspectOwnedByHuman && inspectTask.status === 'open' && (
-                    <button
-                      type="button"
-                      className={`${styles.btn} ${styles.btnPrimary}`}
-                      disabled={isInspectBusy}
-                      onClick={() => {
-                        void handleMoveTask(inspectSnap.team.id, inspectTask, 'in_progress').then(() =>
-                          setInspectTarget(null),
-                        )
-                      }}
-                    >
-                      {t('taskStartWork')}
-                    </button>
-                  )}
-
-                  {(inspectTask.status === 'in_progress' || inspectTask.status === 'blocked') && (
-                    <>
-                      <button
-                        type="button"
-                        className={styles.btn}
-                        disabled={isInspectBusy}
-                        onClick={() => {
-                          void handleMoveTask(inspectSnap.team.id, inspectTask, 'paused').then(() =>
-                            setInspectTarget(null),
-                          )
-                        }}
-                      >
-                        {t('tasksPauseBtn')}
-                      </button>
-                      {inspectOwnedByHuman ? (
-                        <>
-                          <button
-                            type="button"
-                            className={styles.btn}
-                            disabled={isInspectBusy}
-                            onClick={() => {
-                              void handleMoveTask(inspectSnap.team.id, inspectTask, 'review').then(() =>
-                                setInspectTarget(null),
-                              )
-                            }}
-                          >
-                            {t('taskSubmitReview')}
-                          </button>
-                          <button
-                            type="button"
-                            className={`${styles.btn} ${styles.btnPrimary}`}
-                            disabled={isInspectBusy}
-                            onClick={() => {
-                              void handleMoveTask(inspectSnap.team.id, inspectTask, 'done').then(() =>
-                                setInspectTarget(null),
-                              )
-                            }}
-                          >
-                            {t('taskMarkDone')}
-                          </button>
-                        </>
-                      ) : (
-                        <>
-                          {inspectCanWakeIdleOwner && (
-                            <button
-                              type="button"
-                              className={styles.btn}
-                              disabled={isInspectBusy}
-                              onClick={() => {
-                                void handleWakeTaskOwner(inspectSnap.team.id, inspectTask).then(() =>
-                                  setInspectTarget(null),
-                                )
-                              }}
-                            >
-                              {t('tasksWakeOwnerBtn')}
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            className={`${styles.btn} ${styles.btnPrimary}`}
-                            disabled={isInspectBusy}
-                            onClick={() => {
-                              void handleMoveTask(inspectSnap.team.id, inspectTask, 'done').then(() =>
-                                setInspectTarget(null),
-                              )
-                            }}
-                          >
-                            {t('taskMarkDone')}
-                          </button>
-                        </>
-                      )}
-                    </>
-                  )}
-
-                  {inspectTask.status === 'paused' && (
-                    <>
-                      <button
-                        type="button"
-                        className={`${styles.btn} ${styles.btnPrimary}`}
-                        disabled={isInspectBusy}
-                        onClick={() => {
-                          void handleMoveTask(inspectSnap.team.id, inspectTask, 'in_progress').then(() =>
-                            setInspectTarget(null),
-                          )
-                        }}
-                      >
-                        {t('tasksResumeBtn')}
-                      </button>
-                      {api.deleteTask && (
-                        <button
-                          type="button"
-                          className={`${styles.btn} ${styles.btnDanger}`}
-                          disabled={isInspectBusy}
-                          onClick={() => {
-                            setInspectTarget(null)
-                            setRemovingTask({ teamId: inspectSnap.team.id, task: inspectTask })
-                          }}
-                        >
-                          {t('tasksRemoveBtn')}
-                        </button>
-                      )}
-                    </>
-                  )}
-
-                  {inspectTask.status === 'review' && (
-                    <>
-                      <button
-                        type="button"
-                        className={styles.btn}
-                        disabled={isInspectBusy}
-                        onClick={() => {
-                          void handleReview(inspectSnap.team.id, inspectTask.id, false, false).then(() =>
-                            setInspectTarget(null),
-                          )
-                        }}
-                      >
-                        {t('tasksRequestChanges')}
-                      </button>
-                      <button
-                        type="button"
-                        className={`${styles.btn} ${styles.btnPrimary}`}
-                        disabled={isInspectBusy}
-                        onClick={() => {
-                          void handleReview(inspectSnap.team.id, inspectTask.id, true, false).then(() =>
-                            setInspectTarget(null),
-                          )
-                        }}
-                      >
-                        {t('tasksApprove')}
-                      </button>
-                      {hasMergeable && !inspectTask.mergeCommitSha && (
-                        <button
-                          type="button"
-                          className={`${styles.btn} ${styles.btnPrimary}`}
-                          disabled={isInspectBusy}
-                          onClick={() => {
-                            void handleReview(inspectSnap.team.id, inspectTask.id, true, true).then(() =>
-                              setInspectTarget(null),
-                            )
-                          }}
-                        >
-                          {isInspectBusy ? t('tasksMerging') : t('tasksApproveAndMerge')}
-                        </button>
-                      )}
-                    </>
-                  )}
-
-                  {inspectTask.status === 'done' &&
-                    hasMergeable &&
-                    !inspectTask.mergeCommitSha &&
-                    api.mergeTaskToMain && (
-                      <button
-                        type="button"
-                        className={`${styles.btn} ${styles.btnPrimary}`}
-                        disabled={isInspectBusy}
-                        onClick={() => {
-                          void handleMergeToMain(inspectSnap.team.id, inspectTask.id).then(() =>
-                            setInspectTarget(null),
-                          )
-                        }}
-                      >
-                        {isInspectBusy ? t('tasksMerging') : t('tasksMergeToMain')}
-                      </button>
-                    )}
-                </div>
-              </div>
-            </div>,
-            document.body,
-          )
-        })()}
-    </div>
+    </ProjectPage>
   )
 }

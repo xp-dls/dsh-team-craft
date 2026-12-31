@@ -8,7 +8,12 @@ import type {
 } from '@magic-agents/dsh-team-craft/shared'
 import type { TeamCraftClientApi } from '../types.js'
 import { formatRuntime, useI18n } from '../i18n.js'
-import styles from '../styles.module.css'
+import { HarnessIcon } from '../HarnessIcon.js'
+import { ProjectPage, PageIcon } from './ProjectPage.js'
+import ui from './project-page.module.css'
+
+const runtimeTones = { dsh: 'blue', codex: 'violet', antigravity: 'teal', claude: 'amber', qoder: 'gray' } as const satisfies Record<RuntimeKind, string>
+const runtimeKinds = Object.keys(runtimeTones) as RuntimeKind[]
 
 export interface SettingsPageProps {
   readonly teams?: readonly Team[]
@@ -26,17 +31,28 @@ export function SettingsPage({
   onRefresh,
 }: SettingsPageProps): React.ReactElement {
   const { t } = useI18n()
-  const [maxConcurrentRuns, setMaxConcurrentRuns] = useState(snapshot.settings.maxConcurrentRuns)
+  const [maxConcurrentRunsText, setMaxConcurrentRunsText] = useState(String(snapshot.settings.maxConcurrentRuns))
   const [defaultRuntime, setDefaultRuntime] = useState<RuntimeKind>(snapshot.settings.defaultRuntime)
-  const [idleMinutes, setIdleMinutes] = useState(Math.round(snapshot.settings.idleDisposeMs / 60000))
+  const [idleMinutesText, setIdleMinutesText] = useState(String(Math.round(snapshot.settings.idleDisposeMs / 60000)))
   const [worktreeRoot, setWorktreeRoot] = useState(snapshot.settings.worktreeRoot)
   const [sharedDirLockMode, setSharedDirLockMode] = useState<SharedDirLockMode>(
     snapshot.settings.sharedDirLockMode ?? 'parallel',
   )
+  const [saving, setSaving] = useState(false)
   const [savedMsg, setSavedMsg] = useState<string | null>(null)
+  const [saveError, setSaveError] = useState<string | null>(null)
   const [probing, setProbing] = useState(false)
+  const [probeError, setProbeError] = useState<string | null>(null)
   const [runtimeModels, setRuntimeModels] = useState<RuntimeModelsSnapshot | null>(null)
   const [loadingModels, setLoadingModels] = useState(false)
+  const mountedRef = useRef(true)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
 
   useEffect(() => {
     if (typeof api.listRuntimeModels !== 'function') return
@@ -87,31 +103,62 @@ export function SettingsPage({
       return
     }
     lastSyncedRef.current = { teamId: snapshot.team.id, key: serverSettingsKey }
-    setMaxConcurrentRuns(snapshot.settings.maxConcurrentRuns)
+    setMaxConcurrentRunsText(String(snapshot.settings.maxConcurrentRuns))
     setDefaultRuntime(snapshot.settings.defaultRuntime)
-    setIdleMinutes(Math.round(snapshot.settings.idleDisposeMs / 60000))
+    setIdleMinutesText(String(Math.round(snapshot.settings.idleDisposeMs / 60000)))
     setWorktreeRoot(snapshot.settings.worktreeRoot)
     setSharedDirLockMode(snapshot.settings.sharedDirLockMode ?? 'parallel')
     if (teamChanged) {
       setSavedMsg(null)
+      setSaveError(null)
+      setProbeError(null)
     }
   }, [snapshot.team.id, serverSettingsKey, snapshot.settings])
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault()
-    await api.updateSettings(snapshot.team.id, {
-      maxConcurrentRuns,
-      defaultRuntime,
-      idleDisposeMs: Math.max(1, idleMinutes) * 60_000,
-      worktreeRoot: worktreeRoot.trim(),
-      sharedDirLockMode,
-    })
-    setSavedMsg(t('settingsSavedMsg'))
-    await onRefresh(snapshot.team.id)
+    if (saving) return
+    const parsedConcurrent = Number(maxConcurrentRunsText)
+    const clampedConcurrent = Math.max(
+      1,
+      Math.min(16, Number.isFinite(parsedConcurrent) && parsedConcurrent >= 1 ? Math.round(parsedConcurrent) : snapshot.settings.maxConcurrentRuns),
+    )
+    const parsedIdle = Number(idleMinutesText)
+    const fallbackIdle = Math.max(1, Math.round(snapshot.settings.idleDisposeMs / 60000))
+    const clampedIdle = Math.max(
+      1,
+      Math.min(120, Number.isFinite(parsedIdle) && parsedIdle >= 1 ? Math.round(parsedIdle) : fallbackIdle),
+    )
+
+    setSaving(true)
+    setSavedMsg(null)
+    setSaveError(null)
+    try {
+      await api.updateSettings(snapshot.team.id, {
+        maxConcurrentRuns: clampedConcurrent,
+        defaultRuntime,
+        idleDisposeMs: clampedIdle * 60_000,
+        worktreeRoot: worktreeRoot.trim(),
+        sharedDirLockMode,
+      })
+      if (!mountedRef.current) return
+      setMaxConcurrentRunsText(String(clampedConcurrent))
+      setIdleMinutesText(String(clampedIdle))
+      setSavedMsg(t('settingsSavedMsg'))
+      await onRefresh(snapshot.team.id)
+    } catch (err) {
+      if (mountedRef.current) {
+        setSaveError(err instanceof Error ? err.message : String(err))
+      }
+    } finally {
+      if (mountedRef.current) setSaving(false)
+    }
   }
 
   const handleReprobe = async () => {
+    if (probing) return
     setProbing(true)
+    setProbeError(null)
     if (typeof api.listRuntimeModels === 'function') {
       setLoadingModels(true)
     }
@@ -120,221 +167,237 @@ export function SettingsPage({
         typeof api.listRuntimeModels === 'function'
           ? api
               .listRuntimeModels({ refresh: true })
-              .then(modelsSnap => setRuntimeModels(modelsSnap))
+              .then(modelsSnap => {
+                if (mountedRef.current) setRuntimeModels(modelsSnap)
+              })
               .catch(() => undefined)
           : Promise.resolve()
       await Promise.all([api.probeHealth(), modelsPromise])
       await onRefresh(snapshot.team.id)
+    } catch (err) {
+      if (mountedRef.current) {
+        setProbeError(err instanceof Error ? err.message : String(err))
+      }
     } finally {
-      setProbing(false)
-      setLoadingModels(false)
+      if (mountedRef.current) {
+        setProbing(false)
+        setLoadingModels(false)
+      }
     }
   }
 
   const health = snapshot.health
 
   return (
-    <div className={styles.shell}>
-      <header className={styles.header}>
-        <div className={styles.headerGroup}>
-          <h3 style={{ margin: 0 }}>{t('tabSettings')}</h3>
-          {teams && teams.length > 0 && onSelectTeam && (
-            <>
-              <label htmlFor="tc-settings-project-select" className={styles.muted}>
-                {t('projectFilterLabel')}
-              </label>
-              <select
-                id="tc-settings-project-select"
-                className={styles.teamSelect}
-                value={snapshot.team.id}
-                onChange={e => onSelectTeam(e.target.value)}
-              >
-                {teams.map(team => (
-                  <option key={team.id} value={team.id}>
-                    {team.name} ({team.workspacePath})
-                  </option>
-                ))}
-              </select>
-            </>
-          )}
-        </div>
-      </header>
-
-      <div className={styles.content}>
-        <div className={styles.settingsGrid} data-tc-settings-grid="">
-          <form onSubmit={handleSave} className={styles.card}>
-            <h4 style={{ margin: '0 0 10px' }}>{t('settingsHeading')}</h4>
-            <div style={{ marginBottom: 8 }}>
-              <label className={styles.muted}>{t('settingsMaxConcurrent')}</label>
+    <ProjectPage
+      title={t('tabSettings')}
+      selectId="tc-settings-project-select"
+      teams={teams}
+      teamId={snapshot.team.id}
+      onSelectTeam={onSelectTeam}
+    >
+      <div className={ui.scroll} key={snapshot.team.id}>
+        <div className={ui.settingsGrid} data-tc-settings-grid="">
+          <form
+            className={ui.settings}
+            onSubmit={handleSave}
+            onChange={() => {
+              setSavedMsg(null)
+              setSaveError(null)
+            }}
+          >
+            <div className={ui.identity}>
+              <span className={ui.mark}>
+                <PageIcon name="gear" />
+              </span>
+              <h2>{t('settingsHeading')}</h2>
+            </div>
+            <label className={ui.field}>
+              <span>
+                {t('settingsMaxConcurrent')} <small>1–16</small>
+              </span>
               <input
                 type="number"
                 min={1}
                 max={16}
-                className={styles.input}
-                value={maxConcurrentRuns}
-                onChange={e => setMaxConcurrentRuns(Number(e.target.value))}
+                aria-label={t('settingsMaxConcurrent')}
+                value={maxConcurrentRunsText}
+                onChange={e => setMaxConcurrentRunsText(e.target.value)}
               />
-            </div>
-            <div style={{ marginBottom: 8 }}>
-              <label className={styles.muted}>{t('settingsDefaultRuntime')}</label>
-              <select
-                className={styles.select}
-                value={defaultRuntime}
-                onChange={e => setDefaultRuntime(e.target.value as RuntimeKind)}
-              >
-                <option value="dsh">{t('runtimeDsh')}</option>
-                <option value="codex">{t('runtimeCodex')}</option>
-                <option value="antigravity">{t('runtimeAntigravity')}</option>
-                <option value="claude">{t('runtimeClaude')}</option>
-                <option value="qoder">{t('runtimeQoder')}</option>
+            </label>
+            <label className={ui.field}>
+              {t('settingsDefaultRuntime')}
+              <select value={defaultRuntime} onChange={e => setDefaultRuntime(e.target.value as RuntimeKind)}>
+                {runtimeKinds.map(kind => (
+                  <option key={kind} value={kind}>
+                    {formatRuntime(t, kind)}
+                  </option>
+                ))}
               </select>
-            </div>
-            <div style={{ marginBottom: 8 }}>
-              <label className={styles.muted}>{t('settingsIdleRecycle')}</label>
+            </label>
+            <label className={ui.field}>
+              <span>
+                {t('settingsIdleRecycle')} <small>1–120</small>
+              </span>
               <input
                 type="number"
                 min={1}
                 max={120}
-                className={styles.input}
-                value={idleMinutes}
-                onChange={e => setIdleMinutes(Number(e.target.value))}
+                value={idleMinutesText}
+                aria-label={t('settingsIdleRecycle')}
+                onChange={e => setIdleMinutesText(e.target.value)}
               />
-            </div>
-            <div style={{ marginBottom: 10 }}>
-              <label className={styles.muted}>{t('settingsWorktreeRoot')}</label>
+            </label>
+            <label className={ui.field}>
+              {t('settingsWorktreeRoot')}
               <input
-                className={styles.input}
                 value={worktreeRoot}
-                onChange={e => setWorktreeRoot(e.target.value)}
                 placeholder={t('settingsWorktreeRootPlaceholder')}
+                onChange={e => setWorktreeRoot(e.target.value)}
               />
-            </div>
-            <div style={{ marginBottom: 10 }}>
-              <label htmlFor="tc-settings-shared-dir-mode" className={styles.muted}>
-                {t('settingsSharedDirLockMode')}
-              </label>
+            </label>
+            <label className={ui.field} htmlFor="tc-settings-shared-dir-mode">
+              {t('settingsSharedDirLockMode')}
               <select
                 id="tc-settings-shared-dir-mode"
-                className={styles.select}
                 value={sharedDirLockMode}
+                title={t(
+                  sharedDirLockMode === 'parallel' ? 'settingsSharedDirLockParallel' : 'settingsSharedDirLockSerialized',
+                )}
                 onChange={e => setSharedDirLockMode(e.target.value as SharedDirLockMode)}
               >
                 <option value="parallel">{t('settingsSharedDirLockParallel')}</option>
                 <option value="serialized">{t('settingsSharedDirLockSerialized')}</option>
               </select>
-              <div className={styles.muted} style={{ fontSize: 11.5, marginTop: 4 }}>
-                {t('settingsSharedDirLockHint')}
-              </div>
+            </label>
+            <p className={ui.note}>{t('settingsSharedDirLockHint')}</p>
+            <div className={ui.actions}>
+              <button className={ui.primary} type="submit" disabled={saving}>
+                <PageIcon name="save" />
+                {t('settingsSaveBtn')}
+              </button>
+              {savedMsg && (
+                <span className={ui.notice} role="status">
+                  {savedMsg}
+                </span>
+              )}
+              {saveError && (
+                <span className={ui.error} role="alert">
+                  {saveError}
+                </span>
+              )}
             </div>
-            <button type="submit" className={`${styles.btn} ${styles.btnPrimary}`}>
-              {t('settingsSaveBtn')}
-            </button>
-            {savedMsg && (
-              <span style={{ color: 'var(--dsw-alias-state-success-primary, #1a7f37)', marginLeft: 10 }}>
-                {savedMsg}
-              </span>
-            )}
           </form>
 
-          <div className={styles.card}>
-            <div className={styles.row} style={{ justifyContent: 'space-between', marginBottom: 10 }}>
-              <h4 style={{ margin: 0 }}>{t('settingsHealthHeading')}</h4>
-              <button type="button" className={styles.btn} disabled={probing} onClick={() => void handleReprobe()}>
-                {probing ? t('settingsProbing') : t('settingsReprobe')}
+          <section className={ui.health}>
+            <div className={ui.between}>
+              <div className={ui.identity}>
+                <span className={ui.mark} data-tone="teal">
+                  <PageIcon name="pulse" />
+                </span>
+                <h2>{t('settingsHealthHeading')}</h2>
+              </div>
+              <button className={ui.soft} type="button" disabled={probing} onClick={() => void handleReprobe()}>
+                <PageIcon name="refresh" />
+                {t(probing ? 'settingsProbing' : 'settingsReprobe')}
               </button>
             </div>
+            {probeError && (
+              <p className={ui.error} role="alert">
+                {probeError}
+              </p>
+            )}
+            <dl className={ui.serviceList}>
+              <dt>
+                <PageIcon name="layers" />
+                {t('settingsDshHost')}
+              </dt>
+              <dd>
+                <strong>{health.dshVersion}</strong>
+                <span className={ui.tag} data-tone={health.dshCompatible ? 'teal' : 'red'}>
+                  {t(health.dshCompatible ? 'settingsCompatible' : 'settingsIncompatible')}
+                </span>
+              </dd>
+              <dt data-tone="violet">
+                <PageIcon name="db" />
+                {t('settingsSqliteWal')}
+              </dt>
+              <dd>
+                <span className={ui.state} data-tone={health.sqliteOk ? 'teal' : 'red'}>
+                  {t(health.sqliteOk ? 'settingsSqliteOk' : 'settingsSqliteError')}
+                </span>
+                <span className={ui.mono}>{health.sqlitePath}</span>
+              </dd>
+              <dt data-tone="teal">
+                <PageIcon name="plug" />
+                {t('settingsMcpBridge')}
+              </dt>
+              <dd className={ui.mono}>{health.bridgeEndpoint ?? t('settingsNotListening')}</dd>
+            </dl>
 
-            <div style={{ marginBottom: 8 }}>
-              <strong>{t('settingsDshHost')}</strong> {health.dshVersion}{' '}
-              <span className={`${styles.badge} ${health.dshCompatible ? styles.badgeSuccess : styles.badgeDanger}`}>
-                {health.dshCompatible ? t('settingsCompatible') : t('settingsIncompatible')}
-              </span>
-            </div>
-            <div className={styles.muted} style={{ marginBottom: 4 }}>
-              {t('settingsSqliteWal', {
-                status: health.sqliteOk ? t('settingsSqliteOk') : t('settingsSqliteError'),
-                path: health.sqlitePath,
-              })}
-            </div>
-            <div className={styles.muted} style={{ marginBottom: 10 }}>
-              {t('settingsMcpBridge', { endpoint: health.bridgeEndpoint ?? t('settingsNotListening') })}
-            </div>
-
-            {(['dsh', 'codex', 'antigravity', 'claude', 'qoder'] as const).map(kind => {
+            {runtimeKinds.map(kind => {
               const probe = health.runtimes[kind]
               if (!probe) return null
               const modelEntry = runtimeModels?.[kind]
               const models = modelEntry?.models ?? []
               return (
-                <div key={kind} className={styles.card} data-tc-runtime-health={kind}>
-                  <div className={styles.row} style={{ justifyContent: 'space-between' }}>
-                    <strong>{formatRuntime(t, kind)}</strong>
-                    <span className={`${styles.badge} ${probe.available ? styles.badgeSuccess : styles.badgeDanger}`}>
+                <div key={kind} className={ui.runtime} data-tc-runtime-health={kind}>
+                  <div className={ui.between}>
+                    <div className={ui.identity}>
+                      <span className={ui.mark} data-tone={runtimeTones[kind]} aria-hidden="true">
+                        <HarnessIcon runtime={kind} size={18} title={formatRuntime(t, kind)} />
+                      </span>
+                      <div>
+                        <h3>{formatRuntime(t, kind)}</h3>
+                        {probe.mode && <small>{t('settingsMode', { mode: probe.mode })}</small>}
+                      </div>
+                    </div>
+                    <span className={ui.state} data-tone={probe.available ? 'teal' : 'red'}>
                       {probe.available ? probe.version ?? t('settingsAvailable') : t('settingsUnavailable')}
                     </span>
                   </div>
-                  {probe.mode && <div className={styles.muted}>{t('settingsMode', { mode: probe.mode })}</div>}
-                  {probe.guidance && (
-                    <div style={{ color: 'var(--dsw-alias-state-warn-primary, #9a6700)', marginTop: 4 }}>
-                      {probe.guidance}
-                    </div>
-                  )}
-                  <div className={styles.settingsModelsBlock}>
-                    <div className={styles.settingsModelsHeader}>
-                      {t('settingsSupportedModelsLabel', { count: models.length })}
-                    </div>
-                    {loadingModels && !modelEntry ? (
-                      <div className={styles.muted} style={{ fontSize: 11.5 }}>
-                        {t('settingsModelsLoading')}
-                      </div>
-                    ) : models.length > 0 ? (
-                      <div className={styles.settingsModelsList}>
-                        {models.map(m => {
-                          const titleParts = [m.id]
-                          if (m.supportedReasoningEfforts && m.supportedReasoningEfforts.length > 0) {
-                            titleParts.push(
+                  <div className={ui.modelSet}>
+                    {probe.guidance && <p className={ui.warning}>{probe.guidance}</p>}
+                    <small>{t('settingsSupportedModelsLabel', { count: models.length })}</small>
+                    <div className={ui.models}>
+                      {loadingModels && !modelEntry ? (
+                        <small>{t('settingsModelsLoading')}</small>
+                      ) : models.length ? (
+                        models.map(model => {
+                          const parts = [model.id]
+                          if (model.supportedReasoningEfforts?.length) {
+                            parts.push(
                               t('settingsModelEffortsTooltip', {
-                                efforts: m.supportedReasoningEfforts.map(e => e.id).join(' / '),
+                                efforts: model.supportedReasoningEfforts.map(e => e.id).join(' / '),
                               }),
                             )
                           }
-                          if (m.description) titleParts.push(m.description)
+                          if (model.description) parts.push(model.description)
                           return (
                             <span
-                              key={m.id}
-                              className={`${styles.settingsModelChip} ${m.isDefault ? styles.settingsModelChipDefault : ''}`}
-                              title={titleParts.join(' · ')}
+                              className={ui.model}
+                              key={model.id}
+                              title={parts.join(' · ')}
+                              data-default={model.isDefault}
                             >
-                              <span>{m.label || m.id}</span>
-                              {m.isDefault && (
-                                <span className={styles.settingsModelDefaultTag}>{t('settingsModelDefaultTag')}</span>
-                              )}
+                              <span>{model.label || model.id}</span>
+                              {model.isDefault && <em>{t('settingsModelDefaultTag')}</em>}
                             </span>
                           )
-                        })}
-                      </div>
-                    ) : modelEntry?.error ? (
-                      <div
-                        style={{
-                          fontSize: 11.5,
-                          color: 'var(--dsw-alias-state-warn-primary, #9a6700)',
-                          overflowWrap: 'anywhere',
-                        }}
-                      >
-                        {modelEntry.error}
-                      </div>
-                    ) : (
-                      <div className={styles.muted} style={{ fontSize: 11.5 }}>
-                        {t('settingsModelsEmpty')}
-                      </div>
-                    )}
+                        })
+                      ) : modelEntry?.error ? (
+                        <span className={ui.warning}>{modelEntry.error}</span>
+                      ) : (
+                        <small>{t('settingsModelsEmpty')}</small>
+                      )}
+                    </div>
                   </div>
                 </div>
               )
             })}
-          </div>
+          </section>
         </div>
       </div>
-    </div>
+    </ProjectPage>
   )
 }

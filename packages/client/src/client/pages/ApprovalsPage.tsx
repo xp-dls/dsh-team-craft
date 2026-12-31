@@ -1,8 +1,11 @@
-import React, { useState } from 'react'
-import type { PermissionDecision, TeamSnapshot } from '@magic-agents/dsh-team-craft/shared'
+import React, { useEffect, useRef, useState } from 'react'
+import type { Approval, PermissionDecision, TeamSnapshot } from '@magic-agents/dsh-team-craft/shared'
 import type { TeamCraftClientApi } from '../types.js'
 import { formatApprovalState, useI18n } from '../i18n.js'
-import styles from '../styles.module.css'
+import { PageIcon, ProjectPage } from './ProjectPage.js'
+import { BoardActor, ProjectBar, useBoardProjects } from './ProjectBoard.js'
+import ui from './project-page.module.css'
+import board from './project-board.module.css'
 
 export interface ApprovalsPageProps {
   readonly snapshots: readonly TeamSnapshot[]
@@ -11,206 +14,242 @@ export interface ApprovalsPageProps {
   readonly onRefresh: (teamId: string) => Promise<void>
 }
 
-export function ApprovalsPage({ snapshots, activeTeamId, api, onRefresh }: ApprovalsPageProps): React.ReactElement {
+const pendingCount = (snap: TeamSnapshot) => snap.approvals.filter(a => a.state === 'pending').length
+
+const requestIcons = {
+  shell_exec: ['terminal', 'blue'],
+  fs_write: ['file', 'violet'],
+  network: ['globe', 'teal'],
+  mcp_tool: ['plug', 'teal'],
+  other: ['shield', 'gray'],
+} as const
+
+const decisionTones = {
+  approved_once: 'teal', approved_always: 'blue', denied: 'red', timed_out: 'gray', pending: 'amber',
+}
+
+function RequestDetail({ detail }: { detail: NonNullable<Approval['detail']> }) {
+  const json = JSON.stringify(detail, null, 2)
+  return (
+    <pre className={board.json}>
+      {json.split(/("(?:[^"\\]|\\.)*"\s*:?)/g).map((part, i) =>
+        i % 2 ? <span key={i} data-tone={part.endsWith(':') ? 'violet' : 'teal'}>{part}</span> : part,
+      )}
+    </pre>
+  )
+}
+
+interface QueueProps extends Pick<ApprovalsPageProps, 'api' | 'onRefresh'> {
+  snap: TeamSnapshot
+  collapsed: boolean
+  onToggle: () => void
+}
+
+function ApprovalQueue({ snap, collapsed, onToggle, api, onRefresh }: QueueProps) {
   const { t, lang } = useI18n()
-  const [filterTeamId, setFilterTeamId] = useState<string>(activeTeamId || '__all__')
-  const [collapsedTeamIds, setCollapsedTeamIds] = useState<Readonly<Record<string, boolean>>>({})
+  const [selectedId, setSelectedId] = useState<string>()
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string>()
+  const [expiredNoticeId, setExpiredNoticeId] = useState<string>()
+  const [expiryRetry, setExpiryRetry] = useState(0)
+  const { team, members } = snap
+  const pending = snap.approvals.filter(a => a.state === 'pending')
+  const history = snap.approvals.filter(a => a.state !== 'pending')
+  const selected = pending.find(a => a.id === selectedId) ?? pending[0]
+  // A new request can arrive at the top while a reviewer is reading the details.
+  useEffect(() => { setSelectedId(selected?.id) }, [selected?.id])
+  const member = members.find(m => m.id === selected?.memberId)
+  const [icon, tone] = requestIcons[selected?.kind ?? 'other'] ?? requestIcons.other
+  const expiryTime = (a: Approval) => new Date(a.expiresAt).toLocaleTimeString(lang === 'zh' ? 'zh-CN' : 'en-US')
+  const pendingHeading = t('approvalsPendingHeading', { count: pending.length })
+  const historyHeading = t('approvalsHistoryHeading', { count: history.length })
+  // The host expires requests when it takes a snapshot. Never grant or deny locally.
+  const refresh = useRef(onRefresh)
+  useEffect(() => { refresh.current = onRefresh }, [onRefresh])
+  const nextExpiry = Math.min(...pending.map(a => Date.parse(a.expiresAt)).filter(Number.isFinite))
+  useEffect(() => { setExpiryRetry(0) }, [nextExpiry, team.id])
+  useEffect(() => {
+    if (!Number.isFinite(nextExpiry) || expiryRetry >= 5) return
+    const delay = expiryRetry > 0 ? 2000 : Math.max(nextExpiry - Date.now() + 100, 1000)
+    let cancelled = false
+    const timer = window.setTimeout(() => {
+      void refresh.current(team.id)
+        .then(() => {
+          if (!cancelled && Date.now() >= nextExpiry) {
+            setExpiryRetry(prev => prev + 1)
+          }
+        })
+        .catch(err => {
+          if (!cancelled) setError(String(err))
+        })
+    }, delay)
+    return () => {
+      cancelled = true
+      window.clearTimeout(timer)
+    }
+  }, [expiryRetry, nextExpiry, team.id])
 
-  const toggleProjectCollapsed = (teamId: string) => {
-    setCollapsedTeamIds(prev => ({ ...prev, [teamId]: !prev[teamId] }))
-  }
+  const showExpiredNotice = Boolean(expiredNoticeId && pending.some(a => a.id === expiredNoticeId))
 
-  const visibleSnapshots =
-    filterTeamId === '__all__'
-      ? snapshots
-      : snapshots.filter(s => s.team.id === filterTeamId)
-
-  const decide = async (teamId: string, approvalId: string, decision: PermissionDecision) => {
-    await api.decideApproval({ teamId, approvalId, decision })
-    await onRefresh(teamId)
+  const decide = async (request: Approval, decision: PermissionDecision) => {
+    if (busy) return
+    setBusy(true)
+    setError(undefined)
+    setExpiredNoticeId(undefined)
+    try {
+      const expiresAtMs = Date.parse(request.expiresAt)
+      const locallyExpired = Number.isFinite(expiresAtMs) && expiresAtMs <= Date.now()
+      if (!locallyExpired) {
+        await api.decideApproval({ teamId: team.id, approvalId: request.id, decision })
+      }
+      await onRefresh(team.id)
+      if (locallyExpired) {
+        setExpiredNoticeId(request.id)
+      }
+      const index = pending.indexOf(request)
+      setSelectedId((pending[index + 1] ?? pending[index - 1])?.id)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setBusy(false)
+    }
   }
 
   return (
-    <div className={styles.shell}>
-      <header className={styles.header}>
-        <div className={styles.headerGroup}>
-          <h3 style={{ margin: 0 }}>{t('tabApprovals')}</h3>
-          <label htmlFor="tc-approvals-project-filter" className={styles.muted}>
-            {t('projectFilterLabel')}
-          </label>
-          <select
-            id="tc-approvals-project-filter"
-            className={styles.teamSelect}
-            value={filterTeamId}
-            onChange={e => setFilterTeamId(e.target.value)}
-          >
-            <option value="__all__">{t('allProjectsOption')} ({snapshots.length})</option>
-            {snapshots.map(s => {
-              const pCount = s.approvals.filter(a => a.state === 'pending').length
-              return (
-                <option key={s.team.id} value={s.team.id}>
-                  {s.team.name} ({pCount})
-                </option>
-              )
-            })}
-          </select>
-        </div>
-      </header>
-
-      <div className={styles.content}>
-        <p className={styles.muted} style={{ marginTop: 0 }}>
-          {t('approvalsDescription')}
-        </p>
-
-        {visibleSnapshots.map(snap => {
-          const memberById = new Map(snap.members.map(m => [m.id, m]))
-          const pending = snap.approvals.filter(a => a.state === 'pending')
-          const history = snap.approvals.filter(a => a.state !== 'pending')
-          const isCollapsed = Boolean(collapsedTeamIds[snap.team.id])
-
-          return (
-            <section key={snap.team.id} data-tc-approvals-project={snap.team.id} style={{ marginBottom: 18 }}>
-              <div
-                className={styles.tcProjectSectionHeader}
-                onClick={() => toggleProjectCollapsed(snap.team.id)}
-              >
-                <button
-                  type="button"
-                  className={styles.tcProjectSectionToggle}
-                  aria-expanded={!isCollapsed}
-                  aria-label={t('approvalsProjectToggleAria', { name: snap.team.name })}
-                  onClick={e => {
-                    e.stopPropagation()
-                    toggleProjectCollapsed(snap.team.id)
-                  }}
-                >
-                  <span aria-hidden="true" style={{ fontSize: 12, width: 12, display: 'inline-block' }}>
-                    {isCollapsed ? '▸' : '▾'}
-                  </span>
-                  <h4 style={{ margin: 0, whiteSpace: 'nowrap' }}>📁 {snap.team.name}</h4>
-                  <span
-                    className={styles.muted}
-                    style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
-                  >
-                    {snap.team.workspacePath}
-                  </span>
-                </button>
-                <div className={styles.row} style={{ gap: 6, flexShrink: 0 }}>
-                  {isCollapsed && (
-                    <>
-                      <span className={`${styles.badge} ${pending.length > 0 ? styles.badgeWarn : ''}`}>
-                        {t('approvalsPendingHeading', { count: pending.length })}
-                      </span>
-                      <span className={styles.badge}>
-                        {t('approvalsHistoryHeading', { count: history.length })}
-                      </span>
-                    </>
-                  )}
-                  <button
-                    type="button"
-                    className={styles.btn}
-                    style={{ padding: '2px 8px', fontSize: 11.5 }}
-                    aria-expanded={!isCollapsed}
-                    onClick={e => {
-                      e.stopPropagation()
-                      toggleProjectCollapsed(snap.team.id)
-                    }}
-                  >
-                    {isCollapsed ? t('tasksProjectExpand') : t('tasksProjectCollapse')}
-                  </button>
-                </div>
+    <section className={board.group} data-tc-approvals-project={team.id}>
+      <ProjectBar team={team} label={t('approvalsProjectToggleAria', { name: team.name })}
+        collapsed={collapsed} onToggle={onToggle}>
+        {collapsed && (
+          <>
+            <span className={ui.tag} data-tone={pending.length ? 'amber' : 'gray'}>{pendingHeading}</span>
+            <span className={ui.tag} data-tone="gray">{historyHeading}</span>
+          </>
+        )}
+      </ProjectBar>
+      {!collapsed && (
+        <>
+          {error && <div className={board.error} role="alert">{error}</div>}
+          {!error && showExpiredNotice && <div className={board.error} role="alert">{t('approvalsExpiredHint')}</div>}
+          <div data-tc-approval-module="pending">
+            {!selected ? (
+              <div className={board.clear}>
+                <span className={ui.mark} data-tone="teal"><PageIcon name="done" /></span>
+                <h3>{t('approvalsEmpty')}</h3>
               </div>
-
-              {!isCollapsed && (
-                <>
-                  <div className={`${styles.card} ${styles.tcApprovalModule}`} data-tc-approval-module="pending">
-                    <h4 className={styles.tcApprovalModuleHeader}>
-                      {t('approvalsPendingHeading', { count: pending.length })}
-                    </h4>
-                    <div className={styles.tcApprovalModuleBody}>
-                      {pending.length === 0 ? (
-                        <p className={styles.muted} style={{ margin: 0 }}>{t('approvalsEmpty')}</p>
-                      ) : (
-                        pending.map(a => (
-                          <div key={a.id} className={styles.card}>
-                            <div className={styles.row} style={{ justifyContent: 'space-between' }}>
-                              <strong>
-                                @{memberById.get(a.memberId)?.handle ?? a.memberId} · {a.action}
-                              </strong>
-                              <span className={`${styles.badge} ${styles.badgeWarn}`}>
-                                {t('approvalsExpiresAt', {
-                                  time: new Date(a.expiresAt).toLocaleTimeString(lang === 'zh' ? 'zh-CN' : 'en-US'),
-                                })}
-                              </span>
-                            </div>
-                            <p style={{ margin: '6px 0' }}>{a.summary}</p>
-                            {a.detail && (
-                              <pre className={`${styles.pre} ${styles.mono}`}>{JSON.stringify(a.detail, null, 2)}</pre>
-                            )}
-                            <div className={styles.row} style={{ marginTop: 8 }}>
-                              <button
-                                type="button"
-                                className={`${styles.btn} ${styles.btnPrimary}`}
-                                onClick={() => void decide(snap.team.id, a.id, 'approved_once')}
-                              >
-                                {t('approvalsAllowOnce')}
-                              </button>
-                              <button
-                                type="button"
-                                className={styles.btn}
-                                onClick={() => void decide(snap.team.id, a.id, 'approved_always')}
-                              >
-                                {t('approvalsAllowAlways')}
-                              </button>
-                              <button
-                                type="button"
-                                className={`${styles.btn} ${styles.btnDanger}`}
-                                onClick={() => void decide(snap.team.id, a.id, 'denied')}
-                              >
-                                {t('approvalsDeny')}
-                              </button>
-                            </div>
-                          </div>
-                        ))
-                      )}
+            ) : (
+              <div className={board.queue}>
+                <div className={board.requests}>
+                  <h3>{pendingHeading}</h3>
+                  {pending.map(a => (
+                    <button type="button" key={a.id} className={board.request}
+                      aria-pressed={a.id === selected.id} disabled={busy}
+                      onClick={() => { setSelectedId(a.id); setError(undefined); setExpiredNoticeId(undefined) }}>
+                      <span className={ui.between}>
+                        <BoardActor members={members} id={a.memberId} />
+                        <time dateTime={a.expiresAt}><PageIcon name="time" />{t('approvalsExpiresAt', { time: expiryTime(a) })}</time>
+                      </span>
+                      <span className={board.summary}>{a.summary}</span>
+                      <span className={ui.mono}>{a.action}</span>
+                    </button>
+                  ))}
+                </div>
+                <section key={selected.id} className={board.detail} aria-label={t('approvalsDetail')}>
+                  <div className={ui.between}>
+                    <div className={ui.identity}>
+                      <span className={ui.mark} data-tone={tone}><PageIcon name={icon} /></span>
+                      <div>
+                        <h2>{selected.action}</h2>
+                        <small>@{member?.handle ?? selected.memberId}
+                          {member?.displayName && member.displayName !== member.handle && ' · ' + member.displayName}
+                        </small>
+                      </div>
+                    </div>
+                    <div className={board.expiry}>
+                      <small>{t('approvalsExpiryLabel')}</small>
+                      <time dateTime={selected.expiresAt}><PageIcon name="time" />{expiryTime(selected)}</time>
                     </div>
                   </div>
-
-                  <div className={`${styles.card} ${styles.tcApprovalModule}`} data-tc-approval-module="history">
-                    <h4 className={styles.tcApprovalModuleHeader}>
-                      {t('approvalsHistoryHeading', { count: history.length })}
-                    </h4>
-                    <div className={styles.tcApprovalModuleBody}>
-                      {history.length === 0 ? (
-                        <p className={styles.muted} style={{ margin: 0 }}>{t('approvalsHistoryEmpty')}</p>
-                      ) : (
-                        history.map(a => (
-                          <div
-                            key={a.id}
-                            className={styles.row}
-                            style={{
-                              justifyContent: 'space-between',
-                              padding: '6px 0',
-                              borderBottom: '1px solid var(--dsw-alias-border-l2, #eaeef2)',
-                            }}
-                          >
-                            <span>
-                              @{memberById.get(a.memberId)?.handle ?? a.memberId} · {a.action}
-                            </span>
-                            <span className={styles.badge}>
-                              {formatApprovalState(t, a.state)} ({a.decidedBy ?? t('system')})
-                            </span>
-                          </div>
-                        ))
-                      )}
-                    </div>
+                  <div className={board.statement}>
+                    <h4>{t('approvalsSummary')}</h4>
+                    <p>{selected.summary}</p>
                   </div>
-                </>
-              )}
-            </section>
-          )
-        })}
+                  {selected.detail && (
+                    <div>
+                      <h4>{t('approvalsDetail')}</h4>
+                      <RequestDetail detail={selected.detail} />
+                    </div>
+                  )}
+                  <div className={board.decisions}>
+                    <button type="button" className={ui.primary} disabled={busy}
+                      onClick={() => void decide(selected, 'approved_once')}>
+                      <PageIcon name="check" />{t('approvalsAllowOnce')}
+                    </button>
+                    <button type="button" className={board.outline} disabled={busy}
+                      onClick={() => void decide(selected, 'approved_always')}>
+                      <PageIcon name="shield" />{t('approvalsAllowAlways')}
+                    </button>
+                    <button type="button" className={board.danger} disabled={busy}
+                      onClick={() => void decide(selected, 'denied')}>
+                      <PageIcon name="cross" />{t('approvalsDeny')}
+                    </button>
+                  </div>
+                </section>
+              </div>
+            )}
+          </div>
+          <section className={board.recent} data-tc-approval-module="history">
+            <h3 data-tone="violet"><PageIcon name="history" />{historyHeading}</h3>
+            {!history.length ? <p className={ui.empty}>{t('approvalsHistoryEmpty')}</p> : (
+              <table className={board.records}>
+                <thead>
+                  <tr>
+                    <th>{t('approvalsMember')}</th>
+                    <th>{t('approvalsAction')}</th>
+                    <th>{t('approvalsResult')}</th>
+                    <th>{t('approvalsDecider')}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {history.map(a => (
+                    <tr key={a.id}>
+                      <td><BoardActor members={members} id={a.memberId} /></td>
+                      <td className={ui.mono}>{a.action}</td>
+                      <td>
+                        <span className={ui.tag} data-tone={decisionTones[a.state] ?? 'gray'}>
+                          <span className={ui.state}>{formatApprovalState(t, a.state)}</span>
+                        </span>
+                      </td>
+                      <td data-label={t('approvalsDecider')}>{a.decidedBy ?? t('system')}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </section>
+        </>
+      )}
+    </section>
+  )
+}
+
+export function ApprovalsPage({ snapshots, activeTeamId, api, onRefresh }: ApprovalsPageProps): React.ReactElement {
+  const { t } = useI18n()
+  const { selector, visible, collapsed, toggle } = useBoardProjects(snapshots, activeTeamId, pendingCount)
+  const count = visible.reduce((sum, snap) => sum + pendingCount(snap), 0)
+  return (
+    <ProjectPage title={t('tabApprovals')} selectId="tc-approvals-project-filter" {...selector}
+      headerAction={
+        <span className={ui.tag} data-tone={count ? 'amber' : 'gray'}>
+          <span className={ui.state}>{t('approvalsPendingHeading', { count })}</span>
+        </span>
+      }>
+      <div className={ui.scroll}>
+        <div className={board.policy}><PageIcon name="shield" />{t('approvalsDescription')}</div>
+        {visible.map(snap => (
+          <ApprovalQueue key={snap.team.id} snap={snap} collapsed={!!collapsed[snap.team.id]}
+            onToggle={() => toggle(snap.team.id)} api={api} onRefresh={onRefresh} />
+        ))}
       </div>
-    </div>
+    </ProjectPage>
   )
 }

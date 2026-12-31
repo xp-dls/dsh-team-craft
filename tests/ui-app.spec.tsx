@@ -5,6 +5,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   DEFAULT_TEAM_SETTINGS,
+  validateRolePackConfig,
   type RunEvent,
   type RuntimeKind,
   type RuntimeModelsEntry,
@@ -69,7 +70,19 @@ function buildFixtureSnapshot(): TeamSnapshot {
           workspace: { mode: 'worktree', branchPrefix: 'tc/', cleanup: 'keep' },
           budget: { maxTurnsPerRun: 12, maxTokensPerDay: 200000 },
         },
-        roleYamlText: 'apiVersion: team-craft/v1\nkind: Role\nid: reviewer\nname: Reviewer\n',
+        roleYamlText: `apiVersion: team-craft/v1
+kind: Role
+id: reviewer
+name: Reviewer
+description: Code reviewer
+runtime:
+  default: dsh
+  model: { codex: custom-model }
+capabilities: { fs: read, shell: readonly }
+budget: { maxTokensPerDay: 200000 }
+# Keep local settings
+x-custom: retained
+`,
         charterContent: '# Reviewer Charter',
         mcp: { mcpServers: {} },
         mcpJsonText: '{\n  "mcpServers": {}\n}\n',
@@ -290,6 +303,82 @@ function makeMockApi(snap: TeamSnapshot, overrides: Partial<TeamCraftClientApi> 
 }
 
 describe('TeamCraftApp Multi-Project Sidebar & Pages Web UI', () => {
+  it('creates a role from structured fields and checks permissions and budget across tabs', async () => {
+    const snap = buildFixtureSnapshot()
+    const saveRolePack = vi.fn(async (_req: Parameters<TeamCraftClientApi['saveRolePack']>[0]) => snap.roles[0]!)
+    render(<TeamCraftApp api={makeMockApi(snap, { saveRolePack })} initialTeamId="team-1" locale="en-US" />)
+    fireEvent.click(await screen.findByRole('button', { name: 'More' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Roles & Members' }))
+    fireEvent.click(await screen.findByRole('button', { name: /\+ Create RolePack/ }))
+    const drawer = within(screen.getByRole('dialog'))
+    const fill = (label: string, value: string) => fireEvent.change(drawer.getByLabelText(label), { target: { value } })
+    const submit = () => fireEvent.click(drawer.getByRole('button', { name: 'Create RolePack' }))
+    fill('Role ID', 'custom-auditor')
+    fill('Role name', '  ')
+    submit()
+    expect(drawer.getByRole('alert').textContent).toMatch(/role name/)
+    fill('Role name', '审计员: 安全 #1')
+    fill('Responsibilities', 'Review changes')
+    fill('Triad track', 'auditor')
+    fill('Default runtime', 'codex')
+    expect((drawer.getByRole('checkbox', { name: 'Codex CLI' }) as HTMLInputElement).disabled).toBe(true)
+    fireEvent.click(drawer.getByRole('checkbox', { name: 'DSH Native' }))
+    fill('Codex CLI model', 'my-model')
+    fireEvent.click(drawer.getByRole('button', { name: 'Policies' }))
+    fill('Codex Sandbox', 'read-only')
+    fill('Workspace mode', 'readonly')
+    fill('File access', 'write')
+    submit()
+    expect(drawer.getByRole('alert').textContent).toMatch(/read-only workspace/)
+    fill('File access', 'read')
+    fireEvent.click(drawer.getByLabelText('Allow network access'))
+    fill('Daily token limit', '999')
+    fireEvent.click(drawer.getByRole('button', { name: 'Basic info' }))
+    submit()
+    expect(drawer.getByRole('alert').textContent).toMatch(/whole number/)
+    expect(saveRolePack).not.toHaveBeenCalled()
+    fill('Daily token limit', '123456')
+    submit()
+    await waitFor(() => expect(saveRolePack).toHaveBeenCalledTimes(1))
+    const payload = saveRolePack.mock.calls[0]![0]
+    expect(payload).toMatchObject({ roleId: 'custom-auditor', mode: 'create', scope: 'project' })
+    const config = parse(payload.roleYamlText)
+    expect(validateRolePackConfig(config, JSON.parse(payload.mcpJsonText!)).result.errors).toEqual([])
+    expect(config).toMatchObject({
+      id: 'custom-auditor', name: '审计员: 安全 #1', description: 'Review changes', triadTrack: 'auditor',
+      runtime: { default: 'codex', allowed: ['codex', 'antigravity', 'claude', 'qoder'],
+        model: { codex: 'my-model' }, options: { codex: { sandbox: 'read-only' } } },
+      workspace: { mode: 'readonly', branchPrefix: 'tc/' }, capabilities: { fs: 'read', network: true, mcp: ['team'] },
+      budget: { maxTurnsPerRun: 12, maxTokensPerDay: 123456 },
+    })
+  })
+
+  it('edits existing role fields while preserving custom settings and comments', async () => {
+    const snap = buildFixtureSnapshot()
+    const saveRolePack = vi.fn(async (_req: Parameters<TeamCraftClientApi['saveRolePack']>[0]) => snap.roles[0]!)
+    render(<TeamCraftApp api={makeMockApi(snap, { saveRolePack })} initialTeamId="team-1" locale="en-US" />)
+    fireEvent.click(await screen.findByRole('button', { name: 'More' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Roles & Members' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit role' }))
+    const drawer = within(screen.getByRole('dialog'))
+    expect((drawer.getByLabelText('Codex CLI model') as HTMLInputElement).value).toBe('custom-model')
+    fireEvent.change(drawer.getByLabelText('Role name'), { target: { value: 'New reviewer' } })
+    fireEvent.click(drawer.getByRole('button', { name: 'Policies' }))
+    fireEvent.change(drawer.getByLabelText('Codex Sandbox'), { target: { value: 'workspace-write' } })
+    fireEvent.click(drawer.getByRole('button', { name: 'Save Changes' }))
+    await waitFor(() => expect(saveRolePack).toHaveBeenCalledTimes(1))
+    const payload = saveRolePack.mock.calls[0]![0]
+    expect(payload).toMatchObject({ roleId: 'reviewer', mode: 'edit' })
+    expect(payload.roleYamlText).toContain('# Keep local settings')
+    const config = parse(payload.roleYamlText)
+    expect(validateRolePackConfig(config, JSON.parse(payload.mcpJsonText!)).result.errors).toEqual([])
+    expect(config).toMatchObject({
+      id: 'reviewer', name: 'New reviewer', 'x-custom': 'retained',
+      runtime: { model: { codex: 'custom-model' }, options: { codex: { sandbox: 'workspace-write' } } },
+      budget: { maxTokensPerDay: 200000 },
+    })
+  })
+
   it('edits MCP and role skills in the drawer and renames in place without changing the handle', async () => {
     const snap = buildFixtureSnapshot()
     const saveRolePack = vi.fn(async (_req: Parameters<TeamCraftClientApi['saveRolePack']>[0]) => snap.roles[0]!)
@@ -494,8 +583,10 @@ describe('TeamCraftApp Multi-Project Sidebar & Pages Web UI', () => {
         },
       ],
     }
+    const probeHealth = vi.fn(async () => snapWithTasks.health)
     const api = makeMockApi(snapWithTasks, {
       openNativeSession,
+      probeHealth,
       addMember,
       renameMember,
       deleteMember,
@@ -626,25 +717,14 @@ describe('TeamCraftApp Multi-Project Sidebar & Pages Web UI', () => {
     const createRoleDialog = screen.getByRole('dialog', { name: 'Create RolePack' })
     expect(screen.getByRole('group', { name: 'Roles' }).contains(createRoleDialog)).toBe(true)
     expect((screen.getByRole('button', { name: /Members \(1\)/ }) as HTMLButtonElement).disabled).toBe(true)
-    const yamlEditor = within(createRoleDialog).getByLabelText('role.yaml') as HTMLTextAreaElement
+    expect(within(createRoleDialog).queryByText('role.yaml')).toBeNull()
     const charterEditor = within(createRoleDialog).getByLabelText('AGENTS.md (Charter)') as HTMLTextAreaElement
-    expect(yamlEditor.rows).toBe(16)
     expect(charterEditor.rows).toBe(16)
     expect(within(createRoleDialog).getByText('Role Skills (skills/<name>/SKILL.md)')).toBeTruthy()
     const createRoleIdInput = within(createRoleDialog).getByLabelText('Role ID') as HTMLInputElement
     expect(createRoleIdInput.disabled).toBe(false)
     expect(createRoleIdInput.value).toBe('custom-role')
-    // Editing `id:` inside role.yaml syncs the Role ID field in create mode, and null `options:` patches safely
-    fireEvent.change(yamlEditor, {
-      target: {
-        value: yamlEditor.value
-          .replace('id: custom-role', 'id: synced-role')
-          .replace(/options:[\s\S]*?capabilities:/, 'options:\ncapabilities:'),
-      },
-    })
-    expect(createRoleIdInput.value).toBe('synced-role')
-    fireEvent.change(within(createRoleDialog).getByLabelText('Codex Sandbox'), { target: { value: 'read-only' } })
-    expect(yamlEditor.value).toContain('sandbox: read-only')
+    expect((within(createRoleDialog).getByLabelText('Role name') as HTMLInputElement).value).toBe('Project Specialist')
     // Pressing Escape on window closes the drawer cleanly
     fireEvent.keyDown(window, { key: 'Escape' })
     expect(screen.queryByRole('dialog', { name: 'Create RolePack' })).toBeNull()
@@ -661,7 +741,8 @@ describe('TeamCraftApp Multi-Project Sidebar & Pages Web UI', () => {
     const editRoleIdInput = within(roleDrawer).getByLabelText('Role ID') as HTMLInputElement
     expect(editRoleIdInput.disabled).toBe(true)
     expect(editRoleIdInput.value).toBe('reviewer')
-    expect((within(roleDrawer).getByLabelText('role.yaml') as HTMLTextAreaElement).rows).toBe(16)
+    expect(within(roleDrawer).queryByLabelText('role.yaml')).toBeNull()
+    expect((within(roleDrawer).getByLabelText('Role name') as HTMLInputElement).value).toBe('Reviewer')
     expect((within(roleDrawer).getByLabelText('AGENTS.md (Charter)') as HTMLTextAreaElement).rows).toBe(16)
     fireEvent.click(within(roleDrawer).getByText('Cancel'))
     expect(screen.queryByRole('dialog', { name: 'Edit RolePack: reviewer' })).toBeNull()
@@ -733,8 +814,8 @@ describe('TeamCraftApp Multi-Project Sidebar & Pages Web UI', () => {
 
     // Navigate to Task Board (verify Human option, Approve & Merge to Main, and Merge to Main actions)
     fireEvent.click(screen.getByRole('button', { name: /Tasks/ }))
-    expect(screen.getByText('Open (0)')).toBeTruthy()
-    // Create Task form is now presented via modal rather than inline
+    expect(screen.getByRole('heading', { name: 'Open 0' })).toBeTruthy()
+    // Creation stays inside the board, below the project selector.
     expect(screen.queryByLabelText('Task owner')).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: /\+ Create Task/ }))
     const taskDialog = screen.getByRole('dialog', { name: 'Create Task' })
@@ -745,6 +826,15 @@ describe('TeamCraftApp Multi-Project Sidebar & Pages Web UI', () => {
     expect(descField.tagName).toBe('TEXTAREA')
     expect(acceptanceField.tagName).toBe('TEXTAREA')
     fireEvent.change(within(taskDialog).getByLabelText('Task title'), { target: { value: 'Design Auth API' } })
+    const projectSelect = document.getElementById('tc-tasks-project-filter') as HTMLSelectElement
+    expect(projectSelect.disabled).toBe(true)
+    expect(projectSelect.closest('header')!.parentElement!.contains(taskDialog)).toBe(true)
+    const reviewerSelect = within(taskDialog).getByLabelText('Task reviewer')
+    fireEvent.change(ownerSelect, { target: { value: 'member-1' } })
+    fireEvent.change(reviewerSelect, { target: { value: 'member-1' } })
+    expect(within(taskDialog).getByRole('alert').textContent).toContain('Reviewer must be different')
+    expect((within(taskDialog).getByRole('button', { name: 'Create Task' }) as HTMLButtonElement).disabled).toBe(true)
+    fireEvent.change(reviewerSelect, { target: { value: '' } })
     fireEvent.change(descField, { target: { value: 'Line 1\nLine 2 details' } })
     fireEvent.change(acceptanceField, { target: { value: '- Unit tests pass\n- Docs updated' } })
     fireEvent.click(within(taskDialog).getByRole('button', { name: 'Create Task' }))
@@ -759,6 +849,7 @@ describe('TeamCraftApp Multi-Project Sidebar & Pages Web UI', () => {
       ),
     )
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Create Task' })).toBeNull())
+    fireEvent.click(screen.getByRole('button', { name: 'More actions' }))
     fireEvent.click(screen.getByRole('button', { name: 'Approve & Merge to Main' }))
     await waitFor(() =>
       expect(reviewTask).toHaveBeenCalledWith(
@@ -780,11 +871,12 @@ describe('TeamCraftApp Multi-Project Sidebar & Pages Web UI', () => {
 
     // Navigate to Approvals
     fireEvent.click(screen.getByRole('button', { name: /Approvals/ }))
-    expect(screen.getByText('Run pnpm test')).toBeTruthy()
+    expect(within(screen.getByRole('region', { name: 'Request details' })).getByText('Run pnpm test')).toBeTruthy()
 
     // Navigate to Project Specs page: defaults to Project Spec tab in read-only mode until Edit is clicked
     fireEvent.click(screen.getByRole('button', { name: 'Project Specs' }))
-    expect(screen.getByText('Project Specification (.team-craft/PROJECT.md)')).toBeTruthy()
+    expect(screen.getByRole('heading', { name: 'Project Spec' })).toBeTruthy()
+    expect(screen.getByText('.team-craft/PROJECT.md')).toBeTruthy()
     const projectSpecEditor = screen.getByLabelText(
       'Project Specification (.team-craft/PROJECT.md)',
     ) as HTMLTextAreaElement
@@ -797,6 +889,8 @@ describe('TeamCraftApp Multi-Project Sidebar & Pages Web UI', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Edit' }))
     expect(projectSpecEditor.disabled).toBe(false)
     expect(rescanBtn.disabled).toBe(false)
+    // Sub-tab switch & project selector are locked while editing to prevent losing unsaved changes
+    expect((screen.getByRole('button', { name: 'Collaboration Spec' }) as HTMLButtonElement).disabled).toBe(true)
     const saveSpecBtn = screen.getByRole('button', { name: 'Save Project Spec' }) as HTMLButtonElement
     expect(saveSpecBtn.disabled).toBe(false)
 
@@ -888,11 +982,101 @@ describe('TeamCraftApp Multi-Project Sidebar & Pages Web UI', () => {
         }),
       ),
     )
+    // Saving a global template in read-only mode does NOT falsely mutate the active project's selected template
+    expect(templateSelect.value).toBe('triad-contract')
 
     // Navigate to Settings & Health: verify runtime settings & health only (specs live on Project Specs page)
     fireEvent.click(screen.getByRole('button', { name: 'Settings & Health' }))
     expect(screen.getByText('Runtime Health')).toBeTruthy()
     expect(screen.queryByText('Team Collaboration Workflow')).toBeNull()
+    expect(document.querySelector('[data-harness-icon="codex"]')).toBeTruthy()
+    expect(document.querySelector('[data-harness-icon="claude"]')).toBeTruthy()
+    fireEvent.change(screen.getByLabelText('Max Concurrent Runs'), { target: { value: '6' } })
+    fireEvent.change(screen.getByLabelText('External Runtime Idle Recycle (minutes)'), { target: { value: '12' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save Settings' }))
+    await waitFor(() => expect(updateSettings).toHaveBeenCalledWith('team-1', expect.objectContaining({
+      maxConcurrentRuns: 6, idleDisposeMs: 720000,
+    })))
+    expect(await screen.findByText('Settings saved.')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Re-probe' }))
+    await waitFor(() => expect(probeHealth).toHaveBeenCalledTimes(1))
+  })
+
+  it('keeps run output and events on the selected run while cancelling a different live run', async () => {
+    const now = new Date().toISOString()
+    const base = {
+      teamId: 'team-1', memberId: 'member-1', startedAt: now, trigger: 'delivery', triggerByHuman: true,
+      postedMessageIds: [], usage: { inputTokens: 70, outputTokens: 12 },
+    }
+    const snap: TeamSnapshot = {
+      ...buildFixtureSnapshot(),
+      runs: [
+        { ...base, id: 'run-live', status: 'running' },
+        { ...base, id: 'run-done', status: 'completed', finalOutput: 'Private result' },
+      ],
+    }
+    const listRunEvents = vi.fn(async (runId: string): Promise<RunEvent[]> => [{
+      seq: 1, teamId: base.teamId, memberId: base.memberId, runId, kind: 'status', at: now, payload: { runId },
+    }])
+    const cancelRun = vi.fn(async () => {})
+    const api = makeMockApi(snap, { listRunEvents, cancelRun })
+    render(React.createElement(TeamCraftApp, { api, initialTeamId: 'team-1', locale: 'en' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'More' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Runs' }))
+    expect(await screen.findByText('{"runId":"run-live"}')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: /run-done/ }))
+    expect(await screen.findByText('{"runId":"run-done"}')).toBeTruthy()
+    expect(screen.queryByText('{"runId":"run-live"}')).toBeNull()
+    expect(screen.getByText('Private result')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(cancelRun).toHaveBeenCalledWith('team-1', 'run-live'))
+    expect(screen.getByRole('button', { name: /run-done/ }).getAttribute('aria-pressed')).toBe('true')
+  })
+
+  it('surfaces errors in RunsPage and SettingsPage instead of throwing unhandled rejections', async () => {
+    const now = new Date().toISOString()
+    const snap: TeamSnapshot = {
+      ...buildFixtureSnapshot(),
+      runs: [
+        {
+          id: 'run-err',
+          teamId: 'team-1',
+          memberId: 'member-1',
+          status: 'running',
+          startedAt: now,
+          trigger: 'delivery',
+          triggerByHuman: true,
+          postedMessageIds: [],
+          usage: { inputTokens: 10, outputTokens: 5 },
+        },
+      ],
+    }
+    const api = makeMockApi(snap, {
+      listRunEvents: vi.fn(async () => {
+        throw new Error('events rpc failed')
+      }),
+      cancelRun: vi.fn(async () => {
+        throw new Error('cancel rpc failed')
+      }),
+      updateSettings: vi.fn(async () => {
+        throw new Error('save settings failed')
+      }),
+      probeHealth: vi.fn(async () => {
+        throw new Error('probe health failed')
+      }),
+    })
+    render(React.createElement(TeamCraftApp, { api, initialTeamId: 'team-1', locale: 'en' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'More' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Runs' }))
+    expect(await screen.findByText('events rpc failed')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(await screen.findByText('cancel rpc failed')).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Settings & Health' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Save Settings' }))
+    expect(await screen.findByText('save settings failed')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Re-probe' }))
+    expect(await screen.findByText('probe health failed')).toBeTruthy()
   })
 
   it('matches DSH locale: Chinese locales render Chinese, English and other locales render English', async () => {
@@ -1727,6 +1911,56 @@ describe('TeamCraftApp Multi-Project Sidebar & Pages Web UI', () => {
     expect(screen.getByText(/dev@m1\.com/)).toBeTruthy()
   })
 
+  it('applies all three permission decisions to the selected request and moves results into history', async () => {
+    const base = buildFixtureSnapshot()
+    const first = base.approvals[0]!
+    let approvals: TeamSnapshot['approvals'] = [
+      first,
+      { ...first, id: 'apr-2', kind: 'fs_write', action: 'write_file', summary: 'Write changelog', detail: { path: 'CHANGELOG.md' } },
+      { ...first, id: 'apr-3', action: 'read_file', summary: 'Read manifest' },
+    ]
+    const decideApproval = vi.fn(async (req: Parameters<TeamCraftClientApi['decideApproval']>[0]) => {
+      approvals = approvals.map(a => a.id === req.approvalId ? { ...a, state: req.decision, decidedBy: 'human' } : a)
+      return approvals.find(a => a.id === req.approvalId)!
+    })
+    const api = makeMockApi(base, { snapshot: async () => ({ ...base, approvals }), decideApproval })
+    render(React.createElement(TeamCraftApp, { api, initialTeamId: 'team-1', locale: 'en' }))
+    fireEvent.click(await screen.findByRole('button', { name: /^Approvals/ }))
+    fireEvent.click(await screen.findByRole('button', { name: /Write changelog/ }))
+    const detail = () => screen.getByRole('region', { name: 'Request details' })
+    expect(detail().textContent).toContain('CHANGELOG.md')
+    for (const [summary, button, approvalId, decision] of [
+      ['Write changelog', 'Allow Once', 'apr-2', 'approved_once'],
+      ['Read manifest', 'Allow Always (Role)', 'apr-3', 'approved_always'],
+      ['Run pnpm test', 'Deny', 'apr-1', 'denied'],
+    ] as const) {
+      await waitFor(() => expect(detail().textContent).toContain(summary))
+      fireEvent.click(within(detail()).getByRole('button', { name: button }))
+      expect(decideApproval).toHaveBeenLastCalledWith({ teamId: 'team-1', approvalId, decision })
+      expect(await within(await screen.findByRole('table')).findByText(decision)).toBeTruthy()
+    }
+    expect(await screen.findByText('No pending approvals.')).toBeTruthy()
+    expect(decideApproval).toHaveBeenCalledTimes(3)
+  })
+
+  it('refreshes an expired approval without sending a late permission grant', async () => {
+    const base = buildFixtureSnapshot()
+    const expired = { ...base.approvals[0]!, expiresAt: new Date(Date.now() - 1000).toISOString() }
+    const decideApproval = vi.fn()
+    let timedOut = false
+    const api = makeMockApi(base, {
+      snapshot: async () => ({ ...base, approvals: [timedOut ? { ...expired, state: 'timed_out' } : expired] }),
+      decideApproval,
+    })
+    render(React.createElement(TeamCraftApp, { api, initialTeamId: 'team-1', locale: 'en' }))
+    fireEvent.click(await screen.findByRole('button', { name: /^Approvals/ }))
+    const allow = await screen.findByRole('button', { name: 'Allow Once' })
+    timedOut = true
+    fireEvent.click(allow)
+    expect(await screen.findByText('timed_out')).toBeTruthy()
+    expect(decideApproval).not.toHaveBeenCalled()
+  })
+
   it('allows pausing in-progress tasks on Task Board, then resuming or removing paused tasks with confirmation', async () => {
     const base = buildFixtureSnapshot()
     const now = new Date().toISOString()
@@ -1764,6 +1998,8 @@ describe('TeamCraftApp Multi-Project Sidebar & Pages Web UI', () => {
     fireEvent.click(await screen.findByRole('button', { name: /任务看板/ }))
     await waitFor(() => expect(screen.getByText('AI 网关架构评审')).toBeTruthy())
 
+    const openActions = () => fireEvent.click(screen.getByRole('button', { name: '更多操作' }))
+    openActions()
     // 1. In-progress task exposes '暂停' button (and NOT '恢复' / '移除')
     expect(screen.queryByRole('button', { name: '恢复' })).toBeNull()
     expect(screen.queryByRole('button', { name: '移除' })).toBeNull()
@@ -1775,18 +2011,23 @@ describe('TeamCraftApp Multi-Project Sidebar & Pages Web UI', () => {
     // 2. Once paused, shows '已暂停' badge + '恢复' & '移除' buttons
     await waitFor(() => expect(screen.getByText('已暂停')).toBeTruthy())
     expect(screen.getByRole('button', { name: '恢复' })).toBeTruthy()
+    openActions()
     expect(screen.getByRole('button', { name: '移除' })).toBeTruthy()
+    fireEvent.keyDown(document, { key: 'Escape' })
 
     // 3. Resume returns task to in_progress
     fireEvent.click(screen.getByRole('button', { name: '恢复' }))
     await waitFor(() =>
       expect(updateTask).toHaveBeenCalledWith({ teamId: 'team-1', taskId: 'task-active-1', status: 'in_progress' }),
     )
-    await waitFor(() => expect(screen.getByRole('button', { name: '暂停' })).toBeTruthy())
+    await waitFor(() => expect(screen.queryByText('已暂停')).toBeNull())
+    openActions()
+    expect(screen.getByRole('button', { name: '暂停' })).toBeTruthy()
 
     // 4. Pause again and Remove via confirmation dialog
     fireEvent.click(screen.getByRole('button', { name: '暂停' }))
-    await waitFor(() => expect(screen.getByRole('button', { name: '移除' })).toBeTruthy())
+    await screen.findByText('已暂停')
+    openActions()
     fireEvent.click(screen.getByRole('button', { name: '移除' }))
     const removeDialog = await screen.findByRole('dialog', { name: '移除任务' })
     fireEvent.click(within(removeDialog).getByRole('button', { name: '确认移除' }))
@@ -2034,6 +2275,7 @@ describe('TeamCraftApp Multi-Project Sidebar & Pages Web UI', () => {
       }),
     )
 
+    fireEvent.click(screen.getByRole('button', { name: '更多操作' }))
     fireEvent.click(screen.getByRole('button', { name: '标记完成' }))
     await waitFor(() =>
       expect(updateTask).toHaveBeenCalledWith({
@@ -2276,10 +2518,12 @@ describe('TeamCraftApp Multi-Project Sidebar & Pages Web UI', () => {
     // RolesPage exposes Codex Sandbox selector (including danger-full-access for Windows Error 1385) synced with role.yaml
     fireEvent.click(screen.getByRole('button', { name: /角色与成员/ }))
     fireEvent.click(await screen.findByRole('button', { name: /新建角色/ }))
+    expect(screen.getByLabelText('角色名称')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: '策略与权限' }))
     const codexSandboxSelect = (await screen.findByLabelText('Codex 沙箱模式')) as HTMLSelectElement
     fireEvent.change(codexSandboxSelect, { target: { value: 'danger-full-access' } })
-    const yamlInput = screen.getByLabelText('role.yaml') as HTMLTextAreaElement
-    expect(yamlInput.value).toContain('sandbox: danger-full-access')
+    expect(codexSandboxSelect.value).toBe('danger-full-access')
+    expect(screen.queryByLabelText('role.yaml')).toBeNull()
   })
 
   it('supports selecting reasoning effort across DSH, Codex, and flattened Antigravity ACP models in both Add Member modals', async () => {
@@ -2854,5 +3098,210 @@ describe('TeamCraftApp Multi-Project Sidebar & Pages Web UI', () => {
     // Must reflect the newly saved avatar (`alpaca` = 眼镜羊驼)
     const pageAvatarGroup = within(pageEditDialog).getByRole('radiogroup', { name: '成员头像' })
     expect(within(pageAvatarGroup).getByRole('radio', { name: '眼镜羊驼' }).getAttribute('aria-checked')).toBe('true')
+  })
+
+  it('guards Task Board drawers, invalid date ranges, portaled action menu, and Approvals edge cases', async () => {
+    const base = buildFixtureSnapshot()
+    const now = new Date().toISOString()
+    const decideApproval = vi.fn(async (req: Parameters<TeamCraftClientApi['decideApproval']>[0]) => ({
+      ...base.approvals[0]!,
+      id: req.approvalId,
+      state: req.decision,
+      decidedBy: 'human',
+    }))
+    let resolveUpdate!: () => void
+    const updateTask = vi.fn(
+      () =>
+        new Promise<TeamSnapshot['tasks'][number]>(resolve => {
+          resolveUpdate = () => resolve(snap.tasks[0]!)
+        }),
+    )
+    const snap: TeamSnapshot = {
+      ...base,
+      tasks: [
+        {
+          id: 'task-1',
+          teamId: 'team-1',
+          threadId: 'th-main',
+          title: 'Active Task One',
+          description: 'First task',
+          acceptance: '',
+          status: 'in_progress',
+          ownerMemberId: 'member-1',
+          workspaceMode: 'shared',
+          artifacts: [],
+          createdAt: now,
+          updatedAt: now,
+        },
+        {
+          id: 'task-2',
+          teamId: 'team-1',
+          threadId: 'th-main',
+          title: 'Inspectable Task Two',
+          description: 'Second task',
+          acceptance: '',
+          status: 'open',
+          ownerMemberId: 'member-1',
+          workspaceMode: 'shared',
+          artifacts: [],
+          createdAt: now,
+          updatedAt: now,
+        },
+      ],
+      approvals: [
+        {
+          ...base.approvals[0]!,
+          id: 'apr-unknown-kind',
+          kind: 'custom_unknown_kind' as TeamSnapshot['approvals'][number]['kind'],
+          expiresAt: 'invalid-date-string',
+          summary: 'Unknown kind with unparseable expiry',
+        },
+        {
+          ...base.approvals[0]!,
+          id: 'apr-clock-skew',
+          expiresAt: new Date(Date.now() - 5000).toISOString(),
+          summary: 'Locally expired but still pending on host',
+        },
+      ],
+    }
+    const api = makeMockApi(snap, { decideApproval, updateTask })
+    render(React.createElement(TeamCraftApp, { api, initialTeamId: 'team-1', locale: 'en' }))
+
+    // 1. Task Board: invalid date range does not empty board or leave an invalid chip on Escape
+    fireEvent.click(await screen.findByRole('button', { name: /Tasks/ }))
+    expect(await screen.findByText('Active Task One')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Date' }))
+    const dateDialog = await screen.findByRole('dialog', { name: 'Core Repo Team Date' })
+    fireEvent.change(within(dateDialog).getByLabelText('Core Repo Team Start date'), {
+      target: { value: '2026-04-10' },
+    })
+    fireEvent.change(within(dateDialog).getByLabelText('Core Repo Team End date'), {
+      target: { value: '2026-04-01' },
+    })
+    expect(within(dateDialog).getByRole('alert').textContent).toContain('End date cannot be earlier')
+    expect((within(dateDialog).getByRole('button', { name: 'Done' }) as HTMLButtonElement).disabled).toBe(true)
+    // Task remains visible (invalid range was not pushed to live filter)
+    expect(screen.getByText('Active Task One')).toBeTruthy()
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(screen.queryByText(/2026-04-10 – 2026-04-01/)).toBeNull()
+
+    // 2. Create Task drawer ignores IME Escape (isComposing: true) and closes on normal Escape
+    fireEvent.click(screen.getByRole('button', { name: /\+ Create Task/ }))
+    expect(screen.getByRole('dialog', { name: 'Create Task' })).toBeTruthy()
+    fireEvent.keyDown(window, { key: 'Escape', isComposing: true })
+    expect(screen.getByRole('dialog', { name: 'Create Task' })).toBeTruthy()
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(screen.queryByRole('dialog', { name: 'Create Task' })).toBeNull()
+
+    // 3. More actions menu portals to document.body and busy task does not lock inspecting sibling card
+    const moreBtn = screen.getByRole('button', { name: 'More actions' })
+    fireEvent.click(moreBtn)
+    const pauseBtn = screen.getByRole('button', { name: 'Pause' })
+    expect(pauseBtn.closest('[data-task-card="task-1"]')).toBeNull()
+    fireEvent.click(pauseBtn)
+    expect((screen.getByRole('button', { name: 'Inspectable Task Two' }) as HTMLButtonElement).disabled).toBe(false)
+    resolveUpdate()
+    await waitFor(() => expect(updateTask).toHaveBeenCalledTimes(1))
+
+    // 4. Approvals: unknown kind does not crash, invalid expiresAt still calls decideApproval,
+    //    and locally-expired item that remains pending shows an explicit notice
+    fireEvent.click(screen.getByRole('button', { name: /^Approvals/ }))
+    const detail = await screen.findByRole('region', { name: 'Request details' })
+    expect(detail.textContent).toContain('Unknown kind with unparseable expiry')
+    fireEvent.click(within(detail).getByRole('button', { name: 'Allow Once' }))
+    await waitFor(() =>
+      expect(decideApproval).toHaveBeenCalledWith({
+        teamId: 'team-1',
+        approvalId: 'apr-unknown-kind',
+        decision: 'approved_once',
+      }),
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: /Locally expired but still pending on host/ }))
+    const skewDetail = screen.getByRole('region', { name: 'Request details' })
+    fireEvent.click(within(skewDetail).getByRole('button', { name: 'Allow Once' }))
+    expect(await screen.findByRole('alert')).toBeTruthy()
+    expect(screen.getByRole('alert').textContent).toContain('expired on the local clock')
+  })
+
+  it('recovers from malformed roleYamlText, trims fields, prunes empty options, validates default runtime, and locks fields while saving', async () => {
+    const base = buildFixtureSnapshot()
+    let resolveSave!: () => void
+    const saveRolePack = vi.fn(
+      (_req: Parameters<TeamCraftClientApi['saveRolePack']>[0]) =>
+        new Promise<TeamSnapshot['roles'][number]>(resolve => {
+          resolveSave = () => resolve(base.roles[0]!)
+        }),
+    )
+    const badRole: TeamSnapshot['roles'][number] = {
+      ...base.roles[0]!,
+      roleYamlText: '::not valid yaml::: [',
+      config: {
+        ...base.roles[0]!.config,
+        charter: '  ./CHARTER.md  ',
+        workspace: {
+          ...base.roles[0]!.config.workspace,
+          branchPrefix: '  feat/  ',
+        },
+        skills: {
+          ...base.roles[0]!.config.skills,
+          roots: ['  ./skills  ', '', '  ./extra  '],
+        },
+        runtime: {
+          default: 'claude',
+          allowed: ['dsh', 'codex'],
+        },
+      },
+    }
+    const snap: TeamSnapshot = { ...base, roles: [badRole] }
+    render(<TeamCraftApp api={makeMockApi(snap, { saveRolePack })} initialTeamId="team-1" locale="en-US" />)
+
+    fireEvent.click(await screen.findByRole('button', { name: 'More' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Roles & Members' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit role' }))
+    const drawer = within(screen.getByRole('dialog'))
+
+    // Low-value internal path & unused fields are no longer exposed in the form
+    expect(drawer.queryByLabelText('Charter file path')).toBeNull()
+    expect(drawer.queryByLabelText('Branch prefix')).toBeNull()
+    expect(drawer.queryByLabelText('Max turns per run')).toBeNull()
+    expect(drawer.queryByLabelText(/Skill search paths/)).toBeNull()
+    // Custom charter filename from existing role.yaml is still reflected on the tab label
+    expect(drawer.getByRole('button', { name: 'CHARTER.md' })).toBeTruthy()
+
+    // 1. Recovered from corrupted roleYamlText without crashing; mismatched default runtime is shown and caught on save
+    expect((drawer.getByLabelText('Default runtime') as HTMLSelectElement).value).toBe('claude')
+    fireEvent.click(drawer.getByRole('button', { name: 'Save Changes' }))
+    expect(drawer.getByRole('alert').textContent).toMatch(/default runtime must be enabled/i)
+    expect(saveRolePack).not.toHaveBeenCalled()
+
+    // Fix default runtime, test trimming & blank model removal
+    fireEvent.change(drawer.getByLabelText('Default runtime'), { target: { value: 'codex' } })
+    fireEvent.change(drawer.getByLabelText('Role name'), { target: { value: '  Trimmed Reviewer  ' } })
+    fireEvent.change(drawer.getByLabelText('Codex CLI model'), { target: { value: '  gpt-5.4  ' } })
+    fireEvent.change(drawer.getByLabelText('DSH Native model'), { target: { value: '   ' } })
+
+    // 2. Policies: setting option then resetting to default prunes empty nested maps; empty token limit is rejected safely
+    fireEvent.click(drawer.getByRole('button', { name: 'Policies' }))
+    fireEvent.change(drawer.getByLabelText('Codex Sandbox'), { target: { value: 'read-only' } })
+    fireEvent.change(drawer.getByLabelText('Codex Sandbox'), { target: { value: '' } })
+    fireEvent.change(drawer.getByLabelText('Daily token limit'), { target: { value: '' } })
+    fireEvent.click(drawer.getByRole('button', { name: 'Save Changes' }))
+    expect(drawer.getByRole('alert').textContent).toMatch(/whole number/)
+    fireEvent.change(drawer.getByLabelText('Daily token limit'), { target: { value: '250000' } })
+
+    // 3. Submit locks form inputs while in flight and produces clean YAML preserving & trimming hidden fields
+    fireEvent.click(drawer.getByRole('button', { name: 'Save Changes' }))
+    expect((drawer.getByLabelText('Role name') as HTMLInputElement).matches(':disabled')).toBe(true)
+    resolveSave()
+    await waitFor(() => expect(saveRolePack).toHaveBeenCalledTimes(1))
+    const savedConfig = parse(saveRolePack.mock.calls[0]![0].roleYamlText)
+    expect(savedConfig.name).toBe('Trimmed Reviewer')
+    expect(savedConfig.charter).toBe('./CHARTER.md')
+    expect(savedConfig.workspace.branchPrefix).toBe('feat/')
+    expect(savedConfig.runtime.model).toEqual({ codex: 'gpt-5.4' })
+    expect(savedConfig.runtime.options).toBeUndefined()
+    expect(savedConfig.skills.roots).toEqual(['./skills', './extra'])
+    expect(savedConfig.budget.maxTokensPerDay).toBe(250000)
   })
 })

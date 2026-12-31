@@ -15,7 +15,8 @@ import {
   getClientWorkflowPreset,
   resolveProjectWorkMode,
 } from '../workflow-presets.js'
-import styles from '../styles.module.css'
+import { ProjectPage, PageIcon } from './ProjectPage.js'
+import ui from './project-page.module.css'
 
 export interface WorkflowPageProps {
   readonly teams?: readonly Team[]
@@ -159,7 +160,7 @@ export function WorkflowPage({
     if (!snapshot) return
     const prev = lastSyncedProjectSpecRef.current
     const teamChanged = prev?.teamId !== snapshot.team.id
-    if (!teamChanged && prev?.content === serverProjectSpecContent) {
+    if (!teamChanged && (editingSpec || prev?.content === serverProjectSpecContent)) {
       return
     }
     lastSyncedProjectSpecRef.current = { teamId: snapshot.team.id, content: serverProjectSpecContent }
@@ -169,13 +170,13 @@ export function WorkflowPage({
       setSpecStatusMsg(null)
       setSpecError(null)
     }
-  }, [snapshot?.team.id, serverProjectSpecContent])
+  }, [snapshot?.team.id, serverProjectSpecContent, editingSpec])
 
   useEffect(() => {
     if (!snapshot) return
     const prev = lastSyncedWorkflowRef.current
     const teamChanged = prev?.teamId !== snapshot.team.id
-    if (!teamChanged && prev?.key === serverWorkflowSyncKey) {
+    if (!teamChanged && (editingWorkflow || prev?.key === serverWorkflowSyncKey)) {
       return
     }
     lastSyncedWorkflowRef.current = { teamId: snapshot.team.id, key: serverWorkflowSyncKey }
@@ -185,7 +186,7 @@ export function WorkflowPage({
       setWorkflowSavedMsg(null)
       setWorkflowError(null)
     }
-  }, [snapshot?.team.id, serverWorkflowSyncKey, templates])
+  }, [snapshot?.team.id, serverWorkflowSyncKey, templates, editingWorkflow])
 
   const handleCancelEditSpec = () => {
     setProjectSpecContent(serverProjectSpecContent)
@@ -209,6 +210,7 @@ export function WorkflowPage({
     setSpecError(null)
     try {
       await api.saveProjectSpec({ teamId: snapshot.team.id, content: projectSpecContent })
+      lastSyncedProjectSpecRef.current = { teamId: snapshot.team.id, content: serverProjectSpecContent }
       setEditingSpec(false)
       setSpecStatusMsg(t('projectSpecSavedMsg'))
       await onRefresh(snapshot.team.id)
@@ -340,13 +342,14 @@ export function WorkflowPage({
         workflowTemplate,
         humanGateMode,
         humanGateDescription: humanGateMode === 'custom' ? humanGateDescription.trim() : '',
-        maxAutoHandoffHops: Math.max(1, maxAutoHandoffHops),
-        maxTaskRejections: Math.max(1, maxTaskRejections),
+        maxAutoHandoffHops: Math.max(1, Math.min(50, Number.isFinite(maxAutoHandoffHops) ? Math.round(maxAutoHandoffHops) : 8)),
+        maxTaskRejections: Math.max(1, Math.min(20, Number.isFinite(maxTaskRejections) ? Math.round(maxTaskRejections) : 3)),
         workflowContent,
         verificationCommands: parsedCommands,
         requireValidatorTests,
-        maxDebateRounds: Math.max(1, Math.min(10, maxDebateRounds)),
+        maxDebateRounds: Math.max(1, Math.min(10, Number.isFinite(maxDebateRounds) ? Math.round(maxDebateRounds) : 2)),
       })
+      lastSyncedWorkflowRef.current = { teamId: snapshot.team.id, key: serverWorkflowSyncKey }
       setEditingWorkflow(false)
       setWorkflowSavedMsg(t('workflowPageSavedMsg'))
       await onRefresh(snapshot.team.id)
@@ -372,7 +375,11 @@ export function WorkflowPage({
         defaultHumanGateMode: humanGateMode,
         defaultHumanGateDescription: humanGateMode === 'custom' ? humanGateDescription.trim() : '',
       })
-      setWorkflowTemplate(saved.id)
+      // Only update the project's local template selector when actively editing the project's collaboration spec;
+      // in read-only mode, saving a snapshot as a reusable global template does not alter the active project setting.
+      if (editingWorkflow) {
+        setWorkflowTemplate(saved.id)
+      }
       setTplName('')
       setTplDesc('')
       setTplStatusMsg(t('workflowTemplateSavedMsg', { name: saved.name }))
@@ -388,464 +395,216 @@ export function WorkflowPage({
     }
   }
 
+  const formId = React.useId()
+  const project = subTab === 'project'
+  const editing = project ? editingSpec : editingWorkflow
+  const saving = project ? savingSpec : savingWorkflow
+  const status = project ? specStatusMsg : workflowSavedMsg
+  const error = project ? specError : workflowError
+
+  function startEditing() {
+    if (project) {
+      setSpecStatusMsg(null)
+      setSpecError(null)
+      setEditingSpec(true)
+    } else {
+      setWorkflowSavedMsg(null)
+      setWorkflowError(null)
+      setEditingWorkflow(true)
+    }
+  }
+
   return (
-    <div className={styles.shell}>
-      <header className={styles.header}>
-        <div className={styles.headerGroup}>
-          <h3 style={{ margin: 0 }}>{t('tabWorkflow')}</h3>
-          {teams && teams.length > 0 && onSelectTeam && snapshot && (
-            <>
-              <label htmlFor="tc-workflow-project-select" className={styles.muted}>
-                {t('projectFilterLabel')}
-              </label>
-              <select
-                id="tc-workflow-project-select"
-                className={styles.teamSelect}
-                value={snapshot.team.id}
-                onChange={e => onSelectTeam(e.target.value)}
-              >
-                {teams.map(team => (
-                  <option key={team.id} value={team.id}>
-                    {team.name} ({team.workspacePath})
-                  </option>
-                ))}
-              </select>
-            </>
-          )}
-        </div>
-      </header>
-
-      <nav className={styles.nav} aria-label={t('tabWorkflow')}>
-        <button
-          type="button"
-          className={`${styles.navBtn} ${subTab === 'project' ? styles.navBtnActive : ''}`}
-          onClick={() => onSelectSubTab('project')}
-        >
-          {t('specSubTabProject')}
-        </button>
-        <button
-          type="button"
-          className={`${styles.navBtn} ${subTab === 'collaboration' ? styles.navBtnActive : ''}`}
-          onClick={() => onSelectSubTab('collaboration')}
-        >
-          {t('specSubTabCollaboration')}
-        </button>
-      </nav>
-
-      <div className={styles.content}>
-        {!snapshot ? (
-          <div className={styles.card}>
-            <p className={styles.muted}>{t('workflowNoProjects')}</p>
-          </div>
-        ) : subTab === 'project' ? (
-          <form onSubmit={handleSaveProjectSpec} className={styles.card}>
-            <div className={styles.row} style={{ justifyContent: 'space-between', marginBottom: 6 }}>
-              <h4 style={{ margin: 0 }}>{t('projectSpecHeading')}</h4>
-              <div className={styles.row}>
-                <button
-                  type="button"
-                  className={styles.btn}
-                  disabled={!editingSpec || scanningSpec || !api.scanProjectSpec}
-                  onClick={() => void handleScanProjectSpec()}
-                >
-                  {scanningSpec ? t('projectSpecScanningBtn') : t('projectSpecScanBtn')}
-                </button>
-                {!editingSpec && (
-                  <button
-                    type="button"
-                    className={`${styles.btn} ${styles.btnPrimary}`}
-                    onClick={() => {
-                      setSpecStatusMsg(null)
-                      setSpecError(null)
-                      setEditingSpec(true)
-                    }}
-                  >
-                    {t('workflowEditBtn')}
-                  </button>
-                )}
-              </div>
-            </div>
-            <p className={styles.muted} style={{ margin: '0 0 10px' }}>
-              {t('projectSpecHint')}
-            </p>
-            <div style={{ marginBottom: 10 }}>
-              <textarea
-                id="tc-project-spec-content"
-                aria-label={t('projectSpecHeading')}
-                className={`${styles.textarea} ${styles.mono}`}
-                rows={22}
-                disabled={!editingSpec}
-                value={projectSpecContent}
-                placeholder={t('projectSpecPlaceholder')}
-                onChange={e => setProjectSpecContent(e.target.value)}
-              />
-            </div>
-            {(editingSpec || specStatusMsg) && (
-              <div className={styles.row}>
-                {editingSpec && (
-                  <>
-                    <button
-                      type="submit"
-                      className={`${styles.btn} ${styles.btnPrimary}`}
-                      disabled={savingSpec || !api.saveProjectSpec}
-                    >
-                      {t('projectSpecSaveBtn')}
-                    </button>
-                    <button
-                      type="button"
-                      className={styles.btn}
-                      disabled={savingSpec}
-                      onClick={handleCancelEditSpec}
-                    >
-                      {t('cancel')}
-                    </button>
-                  </>
-                )}
-                {specStatusMsg && (
-                  <span style={{ color: 'var(--dsw-alias-state-success-primary, #1a7f37)' }}>{specStatusMsg}</span>
-                )}
-              </div>
+    <ProjectPage title={t('tabWorkflow')} selectId="tc-workflow-project-select" teams={teams}
+      teamId={snapshot?.team.id} onSelectTeam={onSelectTeam} disableProjectSelect={editing || saving}>
+      <div className={ui.toolbar}>
+        <nav aria-label={t('tabWorkflow')}>
+          <button type="button" aria-pressed={project} disabled={editing || saving} onClick={() => onSelectSubTab('project')}>
+            {t('specSubTabProject')}
+          </button>
+          <button type="button" aria-pressed={!project} disabled={editing || saving} onClick={() => onSelectSubTab('collaboration')}>
+            {t('specSubTabCollaboration')}
+          </button>
+        </nav>
+        {snapshot && (
+          <div className={ui.actions}>
+            {project && (
+              <button type="button" className={ui.soft} disabled={!editingSpec || scanningSpec || !api.scanProjectSpec}
+                onClick={() => void handleScanProjectSpec()}>
+                <PageIcon name="scan" />{t(scanningSpec ? 'projectSpecScanningBtn' : 'projectSpecScanBtn')}
+              </button>
             )}
-            {specError && (
-              <p style={{ color: 'var(--dsw-alias-state-error-primary, #cf222e)', marginBottom: 0 }}>{specError}</p>
-            )}
-          </form>
-        ) : (
-          <div className={styles.grid2}>
-            <form onSubmit={handleSaveCollaborationWorkflow} className={styles.card}>
-              <div className={styles.row} style={{ justifyContent: 'space-between', marginBottom: 10 }}>
-                <h4 style={{ margin: 0 }}>{t('settingsWorkflowHeading')}</h4>
-                {!editingWorkflow && (
-                  <button
-                    type="button"
-                    className={`${styles.btn} ${styles.btnPrimary}`}
-                    onClick={() => {
-                      setWorkflowSavedMsg(null)
-                      setWorkflowError(null)
-                      setEditingWorkflow(true)
-                    }}
-                  >
-                    {t('workflowEditBtn')}
-                  </button>
-                )}
-              </div>
-
-              <div style={{ marginBottom: 10 }}>
-                <label htmlFor="tc-workflow-work-mode" className={styles.muted}>
-                  {t('settingsWorkModeLabel')}
-                </label>
-                <select
-                  id="tc-workflow-work-mode"
-                  aria-label={t('settingsWorkModeLabel')}
-                  className={styles.select}
-                  style={{ marginTop: 4 }}
-                  disabled={!editingWorkflow}
-                  value={workMode}
-                  onChange={e => handleSelectWorkMode(e.target.value as WorkMode)}
-                >
-                  <option value="code">{t('workModeCode')}</option>
-                  <option value="office">{t('workModeOffice')}</option>
-                </select>
-              </div>
-
-              <div style={{ marginBottom: 10 }}>
-                <label htmlFor="tc-workflow-template-select" className={styles.muted}>
-                  {t('settingsWorkflowTemplateLabel')}
-                </label>
-                <select
-                  id="tc-workflow-template-select"
-                  className={styles.select}
-                  style={{ marginTop: 4 }}
-                  disabled={!editingWorkflow}
-                  value={workflowTemplate}
-                  onChange={e => handleSelectTemplate(e.target.value)}
-                >
-                  {filteredTemplates.map(tpl => (
-                    <option key={tpl.id} value={tpl.id}>
-                      {formatWorkflowTemplateLabel(t, tpl)}
-                      {!tpl.builtin ? ` (${t('workflowCustomGlobalBadge')})` : ''}
-                    </option>
-                  ))}
-                  <option value="custom">{t('settingsWorkflowTemplateCustom')}</option>
-                </select>
-              </div>
-
-              <div style={{ marginBottom: 12 }}>
-                <label htmlFor="tc-workflow-content" className={styles.muted}>
-                  {t('settingsWorkflowContentLabel')}
-                </label>
-                <textarea
-                  id="tc-workflow-content"
-                  className={`${styles.textarea} ${styles.mono}`}
-                  style={{ marginTop: 4 }}
-                  rows={14}
-                  disabled={!editingWorkflow}
-                  value={workflowContent}
-                  onChange={e => setWorkflowContent(e.target.value)}
-                />
-              </div>
-
-              {workflowTemplate === 'triad-contract' && (
-                <div
-                  className={styles.card}
-                  style={{
-                    background: 'var(--dsw-alias-bg-base, var(--dsw-alias-bg-layer-2, #f6f8fa))',
-                    marginBottom: 12,
-                  }}
-                >
-                  <div className={styles.row} style={{ justifyContent: 'space-between', marginBottom: 8 }}>
-                    <h5 style={{ margin: 0, fontSize: 13 }}>{t('triadConfigBoxHeading')}</h5>
-                    {api.detectProjectVerificationCommands && (
-                      <button
-                        type="button"
-                        className={styles.btn}
-                        disabled={!editingWorkflow || detectingCommands}
-                        onClick={() => void handleDetectCommands()}
-                      >
-                        {t('triadDetectCmdsBtn')}
-                      </button>
-                    )}
-                  </div>
-
-                  <div style={{ marginBottom: 8 }}>
-                    <label htmlFor="tc-workflow-verify-commands" className={styles.muted}>
-                      {t('triadVerifyCmdsLabel')}
-                    </label>
-                    <textarea
-                      id="tc-workflow-verify-commands"
-                      aria-label={t('triadVerifyCmdsLabel')}
-                      className={`${styles.textarea} ${styles.mono}`}
-                      style={{ marginTop: 4 }}
-                      rows={3}
-                      disabled={!editingWorkflow}
-                      value={verificationCommandsText}
-                      onChange={e => setVerificationCommandsText(e.target.value)}
-                      placeholder={t('triadVerifyCmdsPlaceholder')}
-                    />
-                  </div>
-
-                  <div style={{ marginBottom: 8 }}>
-                    <label
-                      className={styles.row}
-                      style={{
-                        gap: 6,
-                        cursor: editingWorkflow ? 'pointer' : 'not-allowed',
-                        opacity: editingWorkflow ? 1 : 0.65,
-                        fontSize: 12.5,
-                      }}
-                    >
-                      <input
-                        id="tc-workflow-require-validator-tests"
-                        type="checkbox"
-                        disabled={!editingWorkflow}
-                        checked={requireValidatorTests}
-                        onChange={e => setRequireValidatorTests(e.target.checked)}
-                      />
-                      <span>{t('triadRequireValidatorTestsLabel')}</span>
-                    </label>
-                  </div>
-
-                  <div>
-                    <label htmlFor="tc-workflow-max-debate-rounds" className={styles.muted}>
-                      {t('triadMaxDebateRoundsLabel')}
-                    </label>
-                    <input
-                      id="tc-workflow-max-debate-rounds"
-                      type="number"
-                      min={1}
-                      max={10}
-                      className={styles.input}
-                      style={{ marginTop: 4, maxWidth: 160 }}
-                      disabled={!editingWorkflow}
-                      value={maxDebateRounds}
-                      onChange={e => setMaxDebateRounds(Number(e.target.value))}
-                    />
-                  </div>
-                </div>
-              )}
-
-              <div
-                className={styles.card}
-                style={{
-                  background: 'var(--dsw-alias-bg-base, var(--dsw-alias-bg-layer-2, #f6f8fa))',
-                  marginBottom: 12,
-                }}
-              >
-                <h5 style={{ margin: '0 0 10px', fontSize: 13 }}>{t('settingsHumanGateBoxHeading')}</h5>
-
-                <div style={{ marginBottom: 8 }}>
-                  <label htmlFor="tc-workflow-human-gate-mode" className={styles.muted}>
-                    {t('settingsHumanGateModeLabel')}
-                  </label>
-                  <select
-                    id="tc-workflow-human-gate-mode"
-                    className={styles.select}
-                    style={{ marginTop: 4 }}
-                    disabled={!editingWorkflow}
-                    value={humanGateMode}
-                    onChange={e => setHumanGateMode(e.target.value as HumanGateMode)}
-                  >
-                    <option value="milestones">
-                      {workflowTemplate === 'triad-contract'
-                        ? t('settingsHumanGateMilestonesTriad')
-                        : t('settingsHumanGateMilestones')}
-                    </option>
-                    <option value="exceptions_only">{t('settingsHumanGateExceptions')}</option>
-                    <option value="custom">{t('settingsHumanGateCustom')}</option>
-                  </select>
-                </div>
-
-                {humanGateMode === 'custom' && (
-                  <div style={{ marginBottom: 8 }}>
-                    <label htmlFor="tc-workflow-human-gate-desc" className={styles.muted}>
-                      {t('settingsHumanGateDescLabel')}
-                    </label>
-                    <textarea
-                      id="tc-workflow-human-gate-desc"
-                      className={styles.textarea}
-                      style={{ marginTop: 4 }}
-                      rows={3}
-                      disabled={!editingWorkflow}
-                      value={humanGateDescription}
-                      onChange={e => setHumanGateDescription(e.target.value)}
-                      placeholder={t('settingsHumanGateDescPlaceholder')}
-                    />
-                    {!humanGateDescription.trim() && (
-                      <div
-                        data-tc-human-gate-empty-hint=""
-                        style={{
-                          marginTop: 6,
-                          fontSize: 12,
-                          color: 'var(--dsw-alias-state-warning-primary, #9a6700)',
-                        }}
-                      >
-                        {t('settingsHumanGateCustomEmptyHint')}
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                <div className={styles.row}>
-                  <div style={{ flex: 1, minWidth: 160 }}>
-                    <label htmlFor="tc-workflow-max-hops" className={styles.muted}>
-                      {t('settingsMaxAutoHandoffHops')}
-                    </label>
-                    <input
-                      id="tc-workflow-max-hops"
-                      type="number"
-                      min={1}
-                      max={50}
-                      className={styles.input}
-                      disabled={!editingWorkflow}
-                      value={maxAutoHandoffHops}
-                      onChange={e => setMaxAutoHandoffHops(Number(e.target.value))}
-                    />
-                  </div>
-                  <div style={{ flex: 1, minWidth: 160 }}>
-                    <label htmlFor="tc-workflow-max-rejections" className={styles.muted}>
-                      {t('settingsMaxTaskRejections')}
-                    </label>
-                    <input
-                      id="tc-workflow-max-rejections"
-                      type="number"
-                      min={1}
-                      max={20}
-                      className={styles.input}
-                      disabled={!editingWorkflow}
-                      value={maxTaskRejections}
-                      onChange={e => setMaxTaskRejections(Number(e.target.value))}
-                    />
-                  </div>
-                </div>
-              </div>
-
-              {(editingWorkflow || workflowSavedMsg) && (
-                <div className={styles.row}>
-                  {editingWorkflow && (
-                    <>
-                      <button
-                        type="submit"
-                        className={`${styles.btn} ${styles.btnPrimary}`}
-                        disabled={savingWorkflow}
-                      >
-                        {t('workflowPageSaveProjectBtn')}
-                      </button>
-                      <button
-                        type="button"
-                        className={styles.btn}
-                        disabled={savingWorkflow}
-                        onClick={handleCancelEditWorkflow}
-                      >
-                        {t('cancel')}
-                      </button>
-                    </>
-                  )}
-                  {workflowSavedMsg && (
-                    <span style={{ color: 'var(--dsw-alias-state-success-primary, #1a7f37)' }}>
-                      {workflowSavedMsg}
-                    </span>
-                  )}
-                </div>
-              )}
-              {workflowError && (
-                <p style={{ color: 'var(--dsw-alias-state-error-primary, #cf222e)', marginBottom: 0 }}>
-                  {workflowError}
-                </p>
-              )}
-            </form>
-
-            <aside>
-              <form onSubmit={handleSaveGlobalTemplate} className={styles.card}>
-                <h4 style={{ margin: '0 0 6px' }}>{t('workflowSaveTemplateHeading')}</h4>
-                <p className={styles.muted} style={{ margin: '0 0 8px' }}>
-                  {t('workflowGlobalTemplatesHint')}
-                </p>
-                <div style={{ marginBottom: 8 }}>
-                  <label htmlFor="tc-global-tpl-name" className={styles.muted}>
-                    {t('workflowTemplateNameLabel')}
-                  </label>
-                  <input
-                    id="tc-global-tpl-name"
-                    className={styles.input}
-                    style={{ marginTop: 4 }}
-                    value={tplName}
-                    onChange={e => setTplName(e.target.value)}
-                    placeholder={t('workflowTemplateNamePlaceholder')}
-                  />
-                </div>
-                <div style={{ marginBottom: 10 }}>
-                  <label htmlFor="tc-global-tpl-desc" className={styles.muted}>
-                    {t('workflowTemplateDescLabel')}
-                  </label>
-                  <input
-                    id="tc-global-tpl-desc"
-                    className={styles.input}
-                    style={{ marginTop: 4 }}
-                    value={tplDesc}
-                    onChange={e => setTplDesc(e.target.value)}
-                    placeholder={t('workflowTemplateDescPlaceholder')}
-                  />
-                </div>
-                <button
-                  type="submit"
-                  className={`${styles.btn} ${styles.btnPrimary}`}
-                  disabled={savingTpl || !tplName.trim() || !workflowContent.trim() || !api.saveWorkflowTemplate}
-                >
-                  {t('workflowSaveTemplateBtn')}
+            {editing ? (
+              <>
+                <button type="button" disabled={saving} onClick={project ? handleCancelEditSpec : handleCancelEditWorkflow}>
+                  {t('cancel')}
                 </button>
-                {tplStatusMsg && (
-                  <p style={{ color: 'var(--dsw-alias-state-success-primary, #1a7f37)', marginBottom: 0 }}>
-                    {tplStatusMsg}
-                  </p>
-                )}
-                {tplError && (
-                  <p style={{ color: 'var(--dsw-alias-state-error-primary, #cf222e)', marginBottom: 0 }}>{tplError}</p>
-                )}
-              </form>
-            </aside>
+                <button type="submit" form={formId} className={ui.primary} disabled={saving || (project && !api.saveProjectSpec)}>
+                  <PageIcon name="save" />{t(project ? 'projectSpecSaveBtn' : 'workflowPageSaveProjectBtn')}
+                </button>
+              </>
+            ) : (
+              <button type="button" className={ui.primary} onClick={startEditing}>
+                <PageIcon name="edit" />{t('workflowEditBtn')}
+              </button>
+            )}
           </div>
         )}
       </div>
-    </div>
+
+      <div className={ui.scroll} key={subTab}>
+        {!snapshot ? <p className={ui.empty}>{t('workflowNoProjects')}</p> : (
+          <div className={project ? undefined : ui.workflowGrid}>
+            <form id={formId} className={ui.document} onSubmit={project ? handleSaveProjectSpec : handleSaveCollaborationWorkflow}>
+              <div className={ui.identity}>
+                <span className={ui.mark} data-tone={project ? 'blue' : 'violet'}>
+                  <PageIcon name={project ? 'file' : 'flow'} />
+                </span>
+                <div>
+                  <h2>{t(project ? 'specSubTabProject' : 'settingsWorkflowHeading')}</h2>
+                  <div className={ui.mono}>{project ? '.team-craft/PROJECT.md' : '.team-craft/WORKFLOW.md'}</div>
+                </div>
+              </div>
+              {status && <p className={ui.notice} role="status">{status}</p>}
+              {error && <p className={ui.error} role="alert">{error}</p>}
+              {project ? (
+                <>
+                  <p className={ui.note}>{t('projectSpecHint')}</p>
+                  <textarea className={ui.editor} id="tc-project-spec-content" aria-label={t('projectSpecHeading')}
+                    rows={22} disabled={!editingSpec} value={projectSpecContent}
+                    placeholder={t('projectSpecPlaceholder')} onChange={e => setProjectSpecContent(e.target.value)} />
+                </>
+              ) : (
+                <>
+                  <div className={ui.preset}>
+                    <div className={ui.field}>
+                      <label htmlFor="tc-workflow-work-mode">{t('settingsWorkModeLabel')}</label>
+                      <select id="tc-workflow-work-mode" disabled={!editingWorkflow} value={workMode}
+                        onChange={e => handleSelectWorkMode(e.target.value as WorkMode)}>
+                        <option value="code">{t('workModeCode')}</option>
+                        <option value="office">{t('workModeOffice')}</option>
+                      </select>
+                    </div>
+                    <div className={ui.field}>
+                      <label htmlFor="tc-workflow-template-select">{t('settingsWorkflowTemplateLabel')}</label>
+                      <select id="tc-workflow-template-select" disabled={!editingWorkflow} value={workflowTemplate}
+                        onChange={e => handleSelectTemplate(e.target.value)}>
+                        {filteredTemplates.map(tpl => (
+                          <option key={tpl.id} value={tpl.id}>
+                            {formatWorkflowTemplateLabel(t, tpl)}
+                            {!tpl.builtin ? ` (${t('workflowCustomGlobalBadge')})` : ''}
+                          </option>
+                        ))}
+                        <option value="custom">{t('settingsWorkflowTemplateCustom')}</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div className={ui.field}>
+                    <label htmlFor="tc-workflow-content">{t('settingsWorkflowContentLabel')}</label>
+                    <textarea id="tc-workflow-content" rows={14} disabled={!editingWorkflow}
+                      value={workflowContent} onChange={e => setWorkflowContent(e.target.value)} />
+                  </div>
+
+                  {workflowTemplate === 'triad-contract' && (
+                    <section className={ui.section}>
+                      <div className={ui.between}>
+                        <h3 data-tone="teal"><PageIcon name="shield" />{t('triadConfigBoxHeading')}</h3>
+                        {api.detectProjectVerificationCommands && (
+                          <button type="button" className={ui.soft} disabled={!editingWorkflow || detectingCommands}
+                            onClick={() => void handleDetectCommands()}>
+                            <PageIcon name="scan" />{t('triadDetectCmdsBtn')}
+                          </button>
+                        )}
+                      </div>
+                      <div className={ui.field}>
+                        <label htmlFor="tc-workflow-verify-commands">{t('triadVerifyCmdsLabel')}</label>
+                        <textarea id="tc-workflow-verify-commands" rows={3} disabled={!editingWorkflow}
+                          value={verificationCommandsText} onChange={e => setVerificationCommandsText(e.target.value)}
+                          placeholder={t('triadVerifyCmdsPlaceholder')} />
+                      </div>
+                      <label className={ui.check}>
+                        <input id="tc-workflow-require-validator-tests" type="checkbox" disabled={!editingWorkflow}
+                          checked={requireValidatorTests} onChange={e => setRequireValidatorTests(e.target.checked)} />
+                        <span>{t('triadRequireValidatorTestsLabel')}</span>
+                      </label>
+                      <div className={ui.field}>
+                        <label htmlFor="tc-workflow-max-debate-rounds">{t('triadMaxDebateRoundsLabel')}</label>
+                        <input id="tc-workflow-max-debate-rounds" type="number" min={1} max={10}
+                          disabled={!editingWorkflow} value={maxDebateRounds}
+                          onChange={e => setMaxDebateRounds(Number(e.target.value))} />
+                      </div>
+                    </section>
+                  )}
+
+                  <section className={ui.section}>
+                    <h3 data-tone="violet"><PageIcon name="flow" />{t('settingsHumanGateBoxHeading')}</h3>
+                    <div className={ui.field}>
+                      <label htmlFor="tc-workflow-human-gate-mode">{t('settingsHumanGateModeLabel')}</label>
+                      <select id="tc-workflow-human-gate-mode" disabled={!editingWorkflow} value={humanGateMode}
+                        onChange={e => setHumanGateMode(e.target.value as HumanGateMode)}>
+                        <option value="milestones">
+                          {t(workflowTemplate === 'triad-contract' ? 'settingsHumanGateMilestonesTriad' : 'settingsHumanGateMilestones')}
+                        </option>
+                        <option value="exceptions_only">{t('settingsHumanGateExceptions')}</option>
+                        <option value="custom">{t('settingsHumanGateCustom')}</option>
+                      </select>
+                    </div>
+                    {humanGateMode === 'custom' && (
+                      <div className={ui.field}>
+                        <label htmlFor="tc-workflow-human-gate-desc">{t('settingsHumanGateDescLabel')}</label>
+                        <textarea id="tc-workflow-human-gate-desc" rows={3} disabled={!editingWorkflow}
+                          value={humanGateDescription} onChange={e => setHumanGateDescription(e.target.value)}
+                          placeholder={t('settingsHumanGateDescPlaceholder')} />
+                        {!humanGateDescription.trim() && (
+                          <div data-tc-human-gate-empty-hint="" className={ui.warning}>
+                            {t('settingsHumanGateCustomEmptyHint')}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                    <div className={ui.limits}>
+                      <div className={ui.field}>
+                        <label htmlFor="tc-workflow-max-hops">{t('settingsMaxAutoHandoffHops')}</label>
+                        <input id="tc-workflow-max-hops" type="number" min={1} max={50} disabled={!editingWorkflow}
+                          value={maxAutoHandoffHops} onChange={e => setMaxAutoHandoffHops(Number(e.target.value))} />
+                      </div>
+                      <div className={ui.field}>
+                        <label htmlFor="tc-workflow-max-rejections">{t('settingsMaxTaskRejections')}</label>
+                        <input id="tc-workflow-max-rejections" type="number" min={1} max={20} disabled={!editingWorkflow}
+                          value={maxTaskRejections} onChange={e => setMaxTaskRejections(Number(e.target.value))} />
+                      </div>
+                    </div>
+                  </section>
+                </>
+              )}
+            </form>
+            {!project && (
+              <aside className={ui.templates}>
+                <form onSubmit={handleSaveGlobalTemplate}>
+                  <h3 data-tone="violet"><PageIcon name="layers" />{t('workflowSaveTemplateHeading')}</h3>
+                  <p className={ui.note}>{t('workflowGlobalTemplatesHint')}</p>
+                  <div className={ui.field}>
+                    <label htmlFor="tc-global-tpl-name">{t('workflowTemplateNameLabel')}</label>
+                    <input id="tc-global-tpl-name" value={tplName} onChange={e => setTplName(e.target.value)}
+                      placeholder={t('workflowTemplateNamePlaceholder')} />
+                  </div>
+                  <div className={ui.field}>
+                    <label htmlFor="tc-global-tpl-desc">{t('workflowTemplateDescLabel')}</label>
+                    <input id="tc-global-tpl-desc" value={tplDesc} onChange={e => setTplDesc(e.target.value)}
+                      placeholder={t('workflowTemplateDescPlaceholder')} />
+                  </div>
+                  <button type="submit" className={ui.soft}
+                    disabled={savingTpl || !tplName.trim() || !workflowContent.trim() || !api.saveWorkflowTemplate}>
+                    <PageIcon name="save" />{t('workflowSaveTemplateBtn')}
+                  </button>
+                  {tplStatusMsg && <p className={ui.notice} role="status">{tplStatusMsg}</p>}
+                  {tplError && <p className={ui.error} role="alert">{tplError}</p>}
+                </form>
+              </aside>
+            )}
+          </div>
+        )}
+      </div>
+    </ProjectPage>
   )
 }

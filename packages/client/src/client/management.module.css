@@ -1,4 +1,4 @@
-.management {
+.management, .projectTheme {
   --paper: var(--dsw-alias-bg-base, #ffffff);
   --nav: var(--dsw-alias-bg-layer-1, #f6f8fa);
   --surface: var(--dsw-alias-bg-layer-2, #ffffff);
@@ -244,6 +244,17 @@
 .fields :is(input:not([type=checkbox]),select,textarea), .memberForm :is(select,input) { width: 100%; }
 .fields textarea, .detail pre { font-family: var(--dsw-font-mono, Consolas, monospace); line-height: 1.6; resize: vertical; }
 .fields textarea { min-height: 70px; }
+.fields textarea.roleDescription { font-family: inherit; }
+.fieldset { border: 0; margin: 0; padding: 0; min-width: 0; display: contents; }
+.runtimeChecks { display: flex; flex-wrap: wrap; gap: 10px 16px; }
+.runtimeRow { display: grid; grid-template-columns: minmax(145px, 2fr) 3fr; align-items: center; gap: 10px; }
+.advanced { border-top: 1px solid var(--line); padding-top: 12px; }
+.advanced summary { cursor: pointer; color: var(--soft); font-weight: 600; font-size: 13px; user-select: none; }
+.advanced summary:hover { color: var(--ink); }
+.advancedBody { display: flex; flex-direction: column; gap: 12px; margin-top: 12px; }
+@container (max-width: 380px) {
+  .runtimeRow { grid-template-columns: 1fr; gap: 6px; }
+}
 .drawer :is(input,select):disabled { background-color: var(--nav); color: var(--sub); cursor: not-allowed; }
 .pair { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 14px; }
 .pair > * { min-width: 0; }

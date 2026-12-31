@@ -4,6 +4,8 @@ import type { Member, Task } from '@magic-agents/dsh-team-craft/shared'
 import { CLIENT_HUMAN_ACTOR_ID as HUMAN_ACTOR_ID } from '../types.js'
 import { useI18n } from '../i18n.js'
 import styles from '../styles.module.css'
+import { PageIcon } from './ProjectPage.js'
+import board from './project-board.module.css'
 
 export const UNASSIGNED_FILTER_VALUE = '__unassigned__' as const
 
@@ -102,7 +104,20 @@ export function ProjectTaskFilters({
   const [openPopover, setOpenPopover] = useState<'criteria' | 'date' | null>(null)
   const [criteriaView, setCriteriaView] = useState<'root' | 'owner' | 'reviewer'>('root')
   const [memberQuery, setMemberQuery] = useState('')
+  const [draftStartDate, setDraftStartDate] = useState(filter.startDate)
+  const [draftEndDate, setDraftEndDate] = useState(filter.endDate)
   const [coords, setCoords] = useState<PopoverCoords | null>(null)
+
+  useEffect(() => {
+    setDraftStartDate(filter.startDate)
+    setDraftEndDate(filter.endDate)
+  }, [filter.startDate, filter.endDate])
+
+  const closePopover = () => {
+    setDraftStartDate(filter.startDate)
+    setDraftEndDate(filter.endDate)
+    setOpenPopover(null)
+  }
 
   const criteriaBtnRef = useRef<HTMLButtonElement | null>(null)
   const dateBtnRef = useRef<HTMLButtonElement | null>(null)
@@ -171,12 +186,13 @@ export function ProjectTaskFilters({
       ) {
         return
       }
-      setOpenPopover(null)
+      closePopover()
     }
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.isComposing || e.defaultPrevented) return
       if (e.key === 'Escape') {
         e.stopPropagation()
-        setOpenPopover(null)
+        closePopover()
       }
     }
     const onReposition = () => updateCoords()
@@ -195,8 +211,10 @@ export function ProjectTaskFilters({
   const toggleCriteria = (e: React.MouseEvent) => {
     e.stopPropagation()
     if (openPopover === 'criteria') {
-      setOpenPopover(null)
+      closePopover()
     } else {
+      setDraftStartDate(filter.startDate)
+      setDraftEndDate(filter.endDate)
       setCriteriaView('root')
       setMemberQuery('')
       setOpenPopover('criteria')
@@ -205,12 +223,27 @@ export function ProjectTaskFilters({
 
   const toggleDate = (e: React.MouseEvent) => {
     e.stopPropagation()
-    setOpenPopover(prev => (prev === 'date' ? null : 'date'))
+    if (openPopover === 'date') {
+      closePopover()
+    } else {
+      setDraftStartDate(filter.startDate)
+      setDraftEndDate(filter.endDate)
+      setOpenPopover('date')
+    }
+  }
+
+  const updateDateDraft = (nextStart: string, nextEnd: string) => {
+    setDraftStartDate(nextStart)
+    setDraftEndDate(nextEnd)
+    const nextInvalid = Boolean(nextStart && nextEnd && nextStart > nextEnd)
+    if (!nextInvalid) {
+      onChange({ ...filter, startDate: nextStart, endDate: nextEnd })
+    }
   }
 
   const applyDatePreset = (preset: 'all' | 'today' | '7d' | '30d') => {
     if (preset === 'all') {
-      onChange({ ...filter, startDate: '', endDate: '' })
+      updateDateDraft('', '')
       return
     }
     const now = new Date()
@@ -221,7 +254,7 @@ export function ProjectTaskFilters({
     } else if (preset === '30d') {
       startObj.setDate(startObj.getDate() - 29)
     }
-    onChange({ ...filter, startDate: formatLocalDateKey(startObj), endDate: end })
+    updateDateDraft(formatLocalDateKey(startObj), end)
   }
 
   const todayKey = formatLocalDateKey(new Date())
@@ -236,15 +269,7 @@ export function ProjectTaskFilters({
     return formatLocalDateKey(d)
   })()
 
-  const dateButtonText = (() => {
-    if (!filter.startDate && !filter.endDate) return t('tasksDateFilterBtn')
-    if (filter.startDate && filter.endDate) {
-      if (filter.startDate === filter.endDate) return filter.startDate.slice(5)
-      return `${filter.startDate.slice(5)} ~ ${filter.endDate.slice(5)}`
-    }
-    if (filter.startDate) return `${filter.startDate.slice(5)} ~`
-    return `~ ${filter.endDate.slice(5)}`
-  })()
+  const invalidRange = Boolean(draftStartDate && draftEndDate && draftStartDate > draftEndDate)
 
   const activeFieldValue = criteriaView === 'owner' ? filter.ownerId : filter.reviewerId
 
@@ -384,11 +409,11 @@ export function ProjectTaskFilters({
           <>
             <div className={styles.tcFilterBackBar}>
               <strong style={{ fontSize: 12.5 }}>{t('tasksDateRangeHeading')}</strong>
-              {hasDateFilter && (
+              {(hasDateFilter || draftStartDate || draftEndDate) && (
                 <button
                   type="button"
                   className={styles.tcFilterBackBtn}
-                  onClick={() => onChange({ ...filter, startDate: '', endDate: '' })}
+                  onClick={() => updateDateDraft('', '')}
                 >
                   {t('tasksDateClear')}
                 </button>
@@ -438,9 +463,9 @@ export function ProjectTaskFilters({
                   aria-label={`${teamName} ${t('tasksDateStartLabel')}`}
                   className={styles.tcTaskInput}
                   style={{ padding: '5px 8px', fontSize: 12 }}
-                  value={filter.startDate}
-                  max={filter.endDate || undefined}
-                  onChange={e => onChange({ ...filter, startDate: e.target.value })}
+                  value={draftStartDate}
+                  max={draftEndDate || undefined}
+                  onChange={e => updateDateDraft(e.target.value, draftEndDate)}
                 />
               </label>
               <label className={styles.tcDateRangeField}>
@@ -450,18 +475,20 @@ export function ProjectTaskFilters({
                   aria-label={`${teamName} ${t('tasksDateEndLabel')}`}
                   className={styles.tcTaskInput}
                   style={{ padding: '5px 8px', fontSize: 12 }}
-                  value={filter.endDate}
-                  min={filter.startDate || undefined}
-                  onChange={e => onChange({ ...filter, endDate: e.target.value })}
+                  value={draftEndDate}
+                  min={draftStartDate || undefined}
+                  onChange={e => updateDateDraft(draftStartDate, e.target.value)}
                 />
               </label>
             </div>
+            {invalidRange && <p className={board.invalidDate} role="alert">{t('tasksInvalidDate')}</p>}
             <div className={styles.tcFilterFooter}>
               <button
                 type="button"
+                disabled={invalidRange}
                 className={`${styles.btn} ${styles.btnPrimary}`}
                 style={{ padding: '3px 10px', fontSize: 11.5 }}
-                onClick={() => setOpenPopover(null)}
+                onClick={closePopover}
               >
                 {t('tasksDateDone')}
               </button>
@@ -472,47 +499,65 @@ export function ProjectTaskFilters({
     ) : null
 
   return (
-    <div
-      className={styles.row}
-      style={{ gap: 6 }}
-      data-tc-project-filters={teamId}
-      onClick={e => e.stopPropagation()}
-    >
-      <button
-        ref={criteriaBtnRef}
-        type="button"
-        className={`${styles.tcFilterBtn} ${activeCriteriaCount > 0 ? styles.tcFilterBtnActive : ''}`}
-        aria-expanded={openPopover === 'criteria'}
-        aria-haspopup="dialog"
-        onClick={toggleCriteria}
+    <>
+      <div
+        className={board.controls}
+        data-tc-project-filters={teamId}
+        onClick={e => e.stopPropagation()}
       >
-        <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-          <path d="M2 4h12M4.5 8h7M6.5 12h3" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-        </svg>
-        <span>
-          {t('tasksFilterBtn')}
-          {activeCriteriaCount > 0 ? ` (${activeCriteriaCount})` : ''}
-        </span>
-      </button>
+        <button
+          ref={criteriaBtnRef}
+          type="button"
+          data-active={activeCriteriaCount > 0}
+          aria-expanded={openPopover === 'criteria'}
+          aria-haspopup="dialog"
+          onClick={toggleCriteria}
+        >
+          <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M2 4h12M4.5 8h7M6.5 12h3" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+          </svg>
+          <span>
+            {t('tasksFilterBtn')}
+            {activeCriteriaCount > 0 ? ` (${activeCriteriaCount})` : ''}
+          </span>
+        </button>
 
-      <button
-        ref={dateBtnRef}
-        type="button"
-        className={`${styles.tcFilterBtn} ${hasDateFilter ? styles.tcFilterBtnActive : ''}`}
-        aria-expanded={openPopover === 'date'}
-        aria-haspopup="dialog"
-        onClick={toggleDate}
-      >
-        <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-          <rect x="2" y="3" width="12" height="11" rx="2" stroke="currentColor" strokeWidth="1.4" />
-          <path d="M5 1.8v2.4M11 1.8v2.4M2 6.5h12" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
-        </svg>
-        <span>{dateButtonText}</span>
-      </button>
+        <button
+          ref={dateBtnRef}
+          aria-label={t('tasksDateFilterBtn')}
+          type="button"
+          data-active={hasDateFilter}
+          aria-expanded={openPopover === 'date'}
+          aria-haspopup="dialog"
+          onClick={toggleDate}
+        >
+          <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <rect x="2" y="3" width="12" height="11" rx="2" stroke="currentColor" strokeWidth="1.4" />
+            <path d="M5 1.8v2.4M11 1.8v2.4M2 6.5h12" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+          </svg>
+          <span>{t('tasksCreatedDate')}</span>
+        </button>
 
-      {popoverNode && typeof document !== 'undefined' && document.body
-        ? createPortal(popoverNode, document.body)
-        : popoverNode}
-    </div>
+        {popoverNode && typeof document !== 'undefined' && document.body
+          ? createPortal(popoverNode, document.body)
+          : popoverNode}
+      </div>
+      {(activeCriteriaCount > 0 || hasDateFilter) && (
+        <div className={board.filters}>
+          {(['ownerId', 'reviewerId'] as const).map(key => filter[key] && (
+            <button key={key} type="button" onClick={() => onChange({ ...filter, [key]: '' })}>
+              {t(key === 'ownerId' ? 'tasksFilterOwner' : 'tasksFilterReviewer')} · {formatActorValue(filter[key])}
+              <PageIcon name="cross" />
+            </button>
+          ))}
+          {hasDateFilter && (
+            <button type="button" onClick={() => onChange({ ...filter, startDate: '', endDate: '' })}>
+              {filter.startDate || '…'} – {filter.endDate || '…'} <PageIcon name="cross" />
+            </button>
+          )}
+          <button type="button" onClick={() => onChange(EMPTY_PROJECT_TASK_FILTER)}>{t('tasksFilterReset')}</button>
+        </div>
+      )}
+    </>
   )
 }
