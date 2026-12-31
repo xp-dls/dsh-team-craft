@@ -5555,7 +5555,7 @@ export class TeamCraftEngine {
       ...(promptDocs.projectSpecSection ? { projectSpecSection: promptDocs.projectSpecSection } : {}),
       workflowSection: promptDocs.workflowSection,
     })
-    const resolvedMcp = resolveMcpSecrets(role.mcp, this.resolveSecret)
+    const resolvedMcp = resolveMcpSecrets(role.mcp, this.resolveSecret, role.config.capabilities.mcp)
     const roleWithSecrets: LoadedRolePack = { ...role, mcp: resolvedMcp }
 
     // Issue a Session-scoped Bearer token ONLY for external runtimes (Codex / Antigravity).

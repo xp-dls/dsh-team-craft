@@ -60,7 +60,8 @@ export function SkillMenu({ label, trigger, children, alignEnd }: {
   )
 }
 
-export function SkillDialog({ title, submit, danger, busy, onCancel, onSubmit, children }: {
+export function SkillDialog({ title, submit, danger, busy, onCancel, onSubmit, children, className }: {
+  className?: string
   title: string
   submit: string
   danger?: boolean
@@ -75,11 +76,12 @@ export function SkillDialog({ title, submit, danger, busy, onCancel, onSubmit, c
     const node = ref.current!
     if (node.showModal) node.showModal()
     else node.setAttribute('open', '')
-    node.querySelector<HTMLElement>('input:not([type=checkbox]), select, button')?.focus()
+    const field = node.querySelector<HTMLElement>('input:not([type=checkbox]), select, textarea') ?? node.querySelector('button')
+    field?.focus()
     return () => node.close?.()
   }, [])
   return (
-    <dialog ref={ref} className={css.dialog} aria-label={title}
+    <dialog ref={ref} className={[css.dialog, className].filter(Boolean).join(' ')} aria-label={title}
       onCancel={e => { e.preventDefault(); if (!busy) onCancel() }}
       onKeyDown={e => {
         e.stopPropagation()

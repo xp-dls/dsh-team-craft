@@ -664,7 +664,14 @@ export class DshRuntimeAdapter implements RuntimeAdapter {
       presetId: preset.id,
       allowedTools,
       skillDirs,
-      plugins: preset.plugins,
+      // Keep resolved MCP credentials in the live preset only.
+      plugins: preset.plugins.map(plugin => {
+        if (plugin.name !== '@deepseek-ai/dsh-mcp-client') return plugin
+        const config = { ...plugin.config } as Record<string, unknown>
+        delete config.headers
+        delete config.env
+        return { ...plugin, config }
+      }),
     })
 
     await writeFile(join(dshDir, 'preset-preview.yaml'), preview, 'utf8')

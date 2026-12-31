@@ -279,6 +279,7 @@ function buildClaudeSkillInstructions(
 export function buildClaudeMcpConfig(
   role: LoadedRolePack,
   bridge?: BridgeConnectionSpec,
+  authEnv?: Record<string, string>,
 ): { readonly mcpServers: Record<string, Record<string, unknown>> } {
   const mcpServers: Record<string, Record<string, unknown>> = {}
 
@@ -312,10 +313,18 @@ export function buildClaudeMcpConfig(
         ...(cfg.env && Object.keys(cfg.env).length > 0 ? { env: { ...cfg.env } } : {}),
       }
     } else if (cfg.url) {
+      const headers = { ...cfg.headers }
+      // Claude expands environment variables in MCP headers. Avoid persisting
+      // the resolved GitHub token in the session's mcp-config.json.
+      if (authEnv && cfg.url === 'https://api.githubcopilot.com/mcp/' && headers.Authorization) {
+        const key = 'TC_MCP_AUTH_' + Object.keys(authEnv).length
+        authEnv[key] = headers.Authorization
+        headers.Authorization = '${' + key + '}'
+      }
       mcpServers[name] = {
         type: 'http',
         url: cfg.url,
-        ...(cfg.headers && Object.keys(cfg.headers).length > 0 ? { headers: { ...cfg.headers } } : {}),
+        ...(Object.keys(headers).length > 0 ? { headers } : {}),
       }
     }
   }
@@ -790,7 +799,7 @@ export class ClaudeRuntimeAdapter implements RuntimeAdapter {
     const systemPromptFile = join(claudeDir, 'system-prompt.md')
     await writeFile(systemPromptFile, effectiveInstructions, 'utf8')
 
-    const mcpConfig = buildClaudeMcpConfig(req.role, req.bridge)
+    const mcpConfig = buildClaudeMcpConfig(req.role, req.bridge, {})
     const mcpConfigPath = join(claudeDir, 'mcp-config.json')
     await writeFile(mcpConfigPath, JSON.stringify(mcpConfig, null, 2), 'utf8')
 
@@ -855,10 +864,11 @@ export class ClaudeRuntimeAdapter implements RuntimeAdapter {
 
     // Always refresh mcp-config.json with the live session-scoped bridge token before spawning.
     await mkdir(claudeDir, { recursive: true })
-    const liveMcpConfig = buildClaudeMcpConfig(req.role, req.bridge)
+    const authEnv: Record<string, string> = {}
+    const liveMcpConfig = buildClaudeMcpConfig(req.role, req.bridge, authEnv)
     await writeFile(mcpConfigPath, JSON.stringify(liveMcpConfig, null, 2), 'utf8')
 
-    const env = await resolveExternalRuntimeEnv(process.env)
+    const env = { ...await resolveExternalRuntimeEnv(process.env), ...authEnv }
 
     const launchAndInit = async (
       targetSessionId: string,

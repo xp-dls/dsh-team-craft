@@ -287,6 +287,11 @@ describe('Adapter invariants & MCP Bridge session-scoped token lifecycle', () =>
   })
 
   it('Codex config builder produces -c overrides without copying auth.json', () => {
+    const remote = buildCodexMcpServersMap({ mcpServers: {
+      docs: { transport: 'http', url: 'https://example.org/mcp', headers: { Authorization: 'Bearer test-value' } },
+    } })
+    expect(remote.docs?.http_headers?.Authorization).toBe('Bearer test-value')
+    expect(buildCodexCliOverrides(remote).join(' ')).not.toContain('test-value')
     const servers = buildCodexMcpServersMap(
       { mcpServers: { github: { transport: 'stdio', command: 'npx', args: ['-y', '@modelcontextprotocol/server-github'] } } },
       {
@@ -3067,13 +3072,21 @@ workspace:
         createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString(),
       },
-      role: fakeRole,
+      role: {
+        ...fakeRole,
+        config: { ...fakeRole.config, capabilities: { ...fakeRole.config.capabilities, mcp: ['team', 'github'] } },
+        mcp: { mcpServers: { github: {
+          transport: 'http', url: 'https://api.githubcopilot.com/mcp/', headers: { Authorization: 'Bearer test-only' },
+        } } },
+      },
       worktreePath: runtimeDir,
       memberRootDir: runtimeDir,
       runtimeDir,
       stableInstructions: '# Builder',
       resolveSecret: () => undefined,
     })
+    expect(mat.configPreview).not.toContain('Bearer test-only')
+    expect(JSON.stringify(mat.metadata.preset)).toContain('Bearer test-only')
     const liveSess = await dshAdapter.start({
       team: { id: 't1', workspaceId: 'w1', name: 'T', workspacePath: runtimeDir, createdAt: new Date().toISOString() },
       member: {
@@ -4724,6 +4737,13 @@ workspace:
       allowedTools: ['tc_post', 'tc_task_update'],
     }
     const mcpCfg = buildClaudeMcpConfig(pptRole, bridgeSpec)
+    const authEnv: Record<string, string> = {}
+    const githubConfig = buildClaudeMcpConfig({ ...pptRole, mcp: { mcpServers: { github: {
+      transport: 'http', url: 'https://api.githubcopilot.com/mcp/', headers: { Authorization: 'Bearer test-only' },
+    } } } }, bridgeSpec, authEnv)
+    expect(JSON.stringify(githubConfig)).not.toContain('Bearer test-only')
+    expect(githubConfig.mcpServers.github?.headers).toEqual({ Authorization: '${TC_MCP_AUTH_0}' })
+    expect(authEnv.TC_MCP_AUTH_0).toBe('Bearer test-only')
     expect(mcpCfg.mcpServers.team).toBeTruthy()
     expect((mcpCfg.mcpServers.team as { env?: Record<string, string> }).env?.TC_BRIDGE_TOKEN).toBe('tok-claude-test')
 

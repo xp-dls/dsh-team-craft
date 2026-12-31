@@ -53,7 +53,7 @@ export function buildCodexMcpServersMap(
     } else if (cfg.url) {
       servers[name] = {
         url: cfg.url,
-        ...(cfg.headers ? { headers: cfg.headers } : {}),
+        ...(cfg.headers ? { http_headers: cfg.headers } : {}),
       }
     }
   }

@@ -4,7 +4,7 @@ import type { LoadedRolePack, RoleScope, RoleYamlConfig, RuntimeKind } from '@ma
 import type { TeamCraftClientApi } from '../types.js'
 import { formatRuntime, useI18n } from '../i18n.js'
 import { Drawer } from '../Management.js'
-import { McpEditor, readMcpServers, syncMcpRefs } from './McpEditor.js'
+import { hasReservedTeamMcp, McpEditor, readMcpServers, syncMcpRefs } from './McpEditor.js'
 import {
   CLIENT_SKILL_MAX_TOTAL_BYTES,
   CLIENT_SKILL_MAX_FILE_BYTES,
@@ -169,9 +169,10 @@ export function RoleEditor({ request, api, teamId, onClose, onSaved }: EditorPro
   })
   const [index, setIndex] = useState(typeof request.skill === 'number' ? request.skill : 0)
   const [skillsDirty, setSkillsDirty] = useState(false)
+  const [mcpDirty, setMcpDirty] = useState(false)
   const [discard, setDiscard] = useState(false)
   function close() {
-    if (skillsDirty) setDiscard(true)
+    if (skillsDirty || mcpDirty) setDiscard(true)
     else onClose()
   }
   const [error, setError] = useState('')
@@ -256,9 +257,9 @@ export function RoleEditor({ request, api, teamId, onClose, onSaved }: EditorPro
       return problem('policies', t('roleBudgetError'))
     }
     if (!charter.trim()) return problem('charter', t('mgEmptyCharter'))
+    if (hasReservedTeamMcp(json)) return problem('mcp', t('mgServerProblem'))
     const parsedMcp = readMcpServers(json)
     if (!parsedMcp) return problem('mcp', t('mgServerInvalid'))
-    if (Object.hasOwn(parsedMcp.servers, 'team')) return problem('mcp', t('mgServerProblem'))
     const uploads = skills.flatMap(skill => skill.assets.filter(a => a.source === 'upserted'))
     if (uploads.some(a => a.sizeBytes > CLIENT_SKILL_MAX_FILE_BYTES)) {
       return problem('skills', t('skillAssetTooLarge', { max: formatBytes(CLIENT_SKILL_MAX_FILE_BYTES) }))
@@ -482,8 +483,8 @@ export function RoleEditor({ request, api, teamId, onClose, onSaved }: EditorPro
           </div>
           <div className={ui.fields} hidden={tab !== 'mcp'}>
             <McpEditor json={json} enabled={mcpEnabled} initial={request.server}
-              onError={setError} onPending={setPending} onJson={setJson}
-              onApply={(text, refs) => { patch(['capabilities', 'mcp'], refs); setJson(text) }} />
+              onError={setError} onPending={setPending}
+              onApply={(text, refs) => { patch(['capabilities', 'mcp'], refs); setJson(text); setMcpDirty(true) }} />
           </div>
           <div className={`${ui.fields} ${ui.skillsTab}`} hidden={tab !== 'skills'}>
             <SkillAssetsEditor skills={skills} index={index} onSelect={setIndex} startAdding={request.skill === 'add'}
@@ -496,7 +497,7 @@ export function RoleEditor({ request, api, teamId, onClose, onSaved }: EditorPro
         </fieldset>
         {error && <div role="alert" className={ui.error}>{error}</div>}
         <div className={ui.footer}>
-          {skillsDirty && <span className={ui.unsaved}>{t('skillUnsaved')}</span>}
+          {(skillsDirty || mcpDirty) && <span className={ui.unsaved}>{t('skillUnsaved')}</span>}
           <button type="button" disabled={busy} onClick={close}>{t('cancel')}</button>
           <button type="submit" className={ui.primary} disabled={busy || !id.trim()}>
             {t(role ? 'rolesUpdateBtn' : 'rolesCreateBtn')}

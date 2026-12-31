@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { assertInsideRoot, memberDirName, validateRolePackConfig } from '@magic-agents/dsh-team-craft/shared'
-import { RolePackStore, WorktreeManager } from '@magic-agents/dsh-team-craft/host'
+import { resolveMcpSecrets, RolePackStore, WorktreeManager } from '@magic-agents/dsh-team-craft/host'
 
 const tempDirs: string[] = []
 
@@ -22,6 +22,26 @@ afterEach(async () => {
 })
 
 describe('RolePack validation, project override, and Windows path safety', () => {
+  it('filters disabled MCPs before secret lookup and binds the GitHub token to the preset endpoint', () => {
+    const github = {
+      transport: 'http' as const, url: 'https://api.githubcopilot.com/mcp/',
+      headers: { Authorization: 'Bearer ${secret:GITHUB_MCP_TOKEN}' },
+    }
+    const config = { mcpServers: {
+      github, other: { ...github, url: 'https://example.org/mcp' },
+      disabled: { transport: 'stdio' as const, command: 'docs', env: { KEY: '${secret:disabled}' } },
+    } }
+    const resolved = resolveMcpSecrets(config, key => {
+      expect(key).toBe('GITHUB_MCP_TOKEN')
+      return 'test-token'
+    }, ['team', 'github', 'other'])
+    expect(Object.keys(resolved.mcpServers)).toEqual(['github', 'other'])
+    expect(resolved.mcpServers.github?.headers?.Authorization).toBe('Bearer test-token')
+    expect(resolved.mcpServers.other?.headers).toEqual({})
+    expect(github.headers.Authorization).toBe('Bearer ${secret:GITHUB_MCP_TOKEN}')
+    expect(resolveMcpSecrets(config, () => undefined, ['github']).mcpServers.github?.headers).toEqual({})
+  })
+
   it('sanitizes Windows NTFS colons and blocks path traversal', () => {
     expect(memberDirName('member:1234-abcd')).toBe('member-1234-abcd')
     expect(() => assertInsideRoot('F:\\root', 'F:\\root\\..\\outside')).toThrow(/Path traversal refused/)

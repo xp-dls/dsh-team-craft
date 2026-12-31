@@ -381,6 +381,59 @@ describe('TeamCraftApp Multi-Project Sidebar & Pages Web UI', () => {
     })
   })
 
+  it('adds MCP presets below the role list, validates custom batches and keeps disabled entries off', async () => {
+    const snap = buildFixtureSnapshot()
+    const saveRolePack = vi.fn(async (_req: Parameters<TeamCraftClientApi['saveRolePack']>[0]) => snap.roles[0]!)
+    render(<TeamCraftApp api={makeMockApi(snap, { saveRolePack })} initialTeamId="team-1" locale="en-US" />)
+    fireEvent.click(await screen.findByRole('button', { name: 'More' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Roles & Members' }))
+    fireEvent.click(await screen.findByRole('button', { name: /\+ Create RolePack/ }))
+    const drawer = within(screen.getByRole('dialog'))
+    const click = (name: string) => fireEvent.click(drawer.getByRole('button', { name }))
+    click('MCP')
+    const headings = drawer.getAllByRole('heading').map(h => h.textContent)
+    expect(headings.slice(-2)).toEqual(['Role MCP servers', 'Add MCP servers'])
+    click('Add GitHub MCP')
+    click('Add Chrome DevTools MCP')
+    click('Add Playwright MCP')
+    expect(drawer.queryByRole('button', { name: 'Add GitHub MCP' })).toBeNull()
+    click('Set up access')
+    expect(drawer.getByText(/GITHUB_MCP_TOKEN/)).toBeTruthy()
+    click('OK')
+    fireEvent.click(drawer.getByRole('switch', { name: 'Enable GitHub MCP' }))
+    click('Custom server')
+    const input = drawer.getByRole('textbox', { name: 'mcp.json' })
+    const fill = (value: string) => fireEvent.change(input, { target: { value } })
+    fill('{')
+    click('Apply to role')
+    expect(drawer.getByRole('alert').textContent).toMatch(/Invalid JSON/)
+    fill('{"mcpServers":{"missing":{"transport":"http"}}}')
+    expect(drawer.getByRole('alert').textContent).toMatch(/URL/)
+    fill('{"mcpServers":{"team":{"command":"bad"}}}')
+    expect(drawer.getByRole('alert').textContent).toMatch(/team/)
+    fill('{"mcpServers":{"github":{"command":"conflict"},"docs":{"command":"docs"}}}')
+    click('Apply to role')
+    expect(drawer.getByRole('alert').textContent).toMatch(/already exists/)
+    fill('{"mcpServers":{"docs":{"command":"docs","extension":1},"temp":{"command":"temp"}}}')
+    click('Format')
+    click('Apply to role')
+    click('Remove temp')
+    click('Remove')
+    click('mcp.json')
+    click('Apply to role')
+    expect((drawer.getByRole('switch', { name: 'Enable GitHub MCP' }) as HTMLInputElement).checked).toBe(false)
+    click('Create RolePack')
+    await waitFor(() => expect(saveRolePack).toHaveBeenCalledTimes(1))
+    const payload = saveRolePack.mock.calls[0]![0]
+    expect(parse(payload.roleYamlText).capabilities.mcp).toEqual(['team', 'chrome-devtools', 'playwright', 'docs'])
+    const servers = JSON.parse(payload.mcpJsonText!).mcpServers
+    expect(servers.github.headers.Authorization).toBe('Bearer ${secret:GITHUB_MCP_TOKEN}')
+    expect(servers['chrome-devtools'].args).toContain('chrome-devtools-mcp@latest')
+    expect(servers.playwright.args).toContain('@playwright/mcp@latest')
+    expect(servers.docs.extension).toBe(1)
+    expect(servers.temp).toBeUndefined()
+  })
+
   it('edits MCP and role skills in the drawer and renames in place without changing the handle', async () => {
     const snap = buildFixtureSnapshot()
     const saveRolePack = vi.fn(async (_req: Parameters<TeamCraftClientApi['saveRolePack']>[0]) => snap.roles[0]!)
@@ -403,9 +456,11 @@ describe('TeamCraftApp Multi-Project Sidebar & Pages Web UI', () => {
     expect(within(list).queryByRole('button', { name: /Unused Role/ })).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: /Add MCP/ }))
     const drawer = within(screen.getByRole('dialog'))
-    // Scheme A: no manual enable checkbox or sync-all button; mcp.json is single source of truth
+    // The JSON editor stays closed until requested. The structured form is still available.
     expect(drawer.queryByRole('button', { name: /Sync/ })).toBeNull()
-    expect(drawer.queryByRole('checkbox', { name: /Enable/i })).toBeNull()
+    expect(drawer.queryByRole('textbox', { name: 'mcp.json' })).toBeNull()
+    fireEvent.click(drawer.getByRole('button', { name: 'Custom server' }))
+    fireEvent.click(drawer.getByRole('button', { name: 'Add using form' }))
     fireEvent.change(drawer.getByLabelText('Server name'), { target: { value: 'team' } })
     fireEvent.change(drawer.getByLabelText('Command'), { target: { value: 'docs-server' } })
     fireEvent.click(drawer.getByText('Apply to role'))
@@ -413,7 +468,8 @@ describe('TeamCraftApp Multi-Project Sidebar & Pages Web UI', () => {
     fireEvent.change(drawer.getByLabelText('Server name'), { target: { value: 'docs' } })
     fireEvent.click(drawer.getByText('Apply to role'))
     // Directly editing raw mcp.json also auto-syncs capabilities.mcp without any manual sync button
-    const mcpTextarea = drawer.getByLabelText(/mcp\.json/) as HTMLTextAreaElement
+    fireEvent.click(drawer.getByRole('button', { name: 'mcp.json' }))
+    const mcpTextarea = drawer.getByRole('textbox', { name: 'mcp.json' })
     fireEvent.change(mcpTextarea, {
       target: {
         value: JSON.stringify(
@@ -428,6 +484,7 @@ describe('TeamCraftApp Multi-Project Sidebar & Pages Web UI', () => {
         ),
       },
     })
+    fireEvent.click(drawer.getByText('Apply to role'))
     fireEvent.click(drawer.getByText('Save Changes'))
     await waitFor(() => expect(saveRolePack).toHaveBeenCalledTimes(1))
     const payload = saveRolePack.mock.calls[0]![0]

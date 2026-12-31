@@ -948,17 +948,32 @@ export class RolePackStore {
 export function resolveMcpSecrets(
   mcp: McpJsonConfig,
   resolveSecret: (key: string) => string | undefined,
+  enabled?: readonly string[],
 ): McpJsonConfig {
   const out: Record<string, McpJsonConfig['mcpServers'][string]> = {}
   for (const [name, server] of Object.entries(mcp.mcpServers)) {
+    // External adapters consume every supplied definition. Keep disabled servers
+    // in the editable RolePack, but never resolve or materialize them.
+    if (enabled && !enabled.includes(name)) continue
     const resolvedEnv: Record<string, string> = {}
     if (server.env) {
       for (const [k, v] of Object.entries(server.env)) {
         resolvedEnv[k] = v.replace(/\$\{secret:([^}]+)\}/g, (_m, key: string) => resolveSecret(key) ?? '')
       }
     }
+    // Bind the preset credential only to GitHub, even if a user edits its URL.
+    let headers = server.headers
+    if (headers?.Authorization === 'Bearer ${secret:GITHUB_MCP_TOKEN}') {
+      const token = server.transport !== 'stdio' && server.url === 'https://api.githubcopilot.com/mcp/'
+        ? resolveSecret('GITHUB_MCP_TOKEN') : undefined
+      const resolved = { ...headers }
+      if (token) resolved.Authorization = 'Bearer ' + token
+      else delete resolved.Authorization
+      headers = resolved
+    }
     out[name] = {
       ...server,
+      ...(headers ? { headers } : {}),
       ...(server.env ? { env: resolvedEnv } : {}),
     }
   }

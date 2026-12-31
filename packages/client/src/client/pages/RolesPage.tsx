@@ -197,7 +197,7 @@ function Overview({ role, linked, open }: { role: LoadedRolePack; linked: number
     <section className={ui.section} data-tone="teal">
       <div className={ui.between}>
         <h3><Icon name="plug" />{t('mgMcp')} · {capabilities.mcp.length}</h3>
-        <button type="button" className={ui.accent} onClick={() => open({ role, tab: 'mcp', server: '' })}>+ {t('mgAddMcp')}</button>
+        <button type="button" className={ui.accent} onClick={() => open({ role, tab: 'mcp' })}>+ {t('mgAddMcp')}</button>
       </div>
       <div className={ui.wrap}>
         {capabilities.mcp.includes('team') && <span className={ui.tag}>team · {t('mgBuiltIn')}</span>}
@@ -206,7 +206,6 @@ function Overview({ role, linked, open }: { role: LoadedRolePack; linked: number
             {key} · {entry.transport}{!capabilities.mcp.includes(key) && ' · ' + t('mgOff')}
           </button>
         ))}
-        <button type="button" onClick={() => open({ role, tab: 'mcp' })}>mcp.json</button>
       </div>
     </section>
     <dl className={ui.props}>

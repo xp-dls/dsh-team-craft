@@ -71,5 +71,5 @@ export interface CodexMcpServerSpec {
   readonly args?: readonly string[]
   readonly env?: Readonly<Record<string, string>>
   readonly url?: string
-  readonly headers?: Readonly<Record<string, string>>
+  readonly http_headers?: Readonly<Record<string, string>>
 }
