@@ -606,7 +606,7 @@ function registerUi(ctx: ClientContext): void {
     const dict = lang === 'zh' ? zh : en
     const title =
       activeThread?.kind === 'main'
-        ? `# ${dict.sidebarMainChat}`
+        ? dict.sidebarMainChat
         : activeThread?.kind === 'dm'
           ? `@${activeThread.title}`
           : `💬 ${activeThread?.title ?? ''}`

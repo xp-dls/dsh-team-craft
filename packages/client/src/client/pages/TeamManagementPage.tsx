@@ -4,6 +4,7 @@ import { useI18n } from '../i18n.js'
 import type { TeamCraftClientApi, TeamManagementSubTab } from '../types.js'
 import { MembersPage } from './MembersPage.js'
 import { RolesPage } from './RolesPage.js'
+import { ProjectGlyph } from '../ProjectSidebarParts.js'
 import ui from '../management.module.css'
 import styles from '../styles.module.css'
 
@@ -78,14 +79,15 @@ export function TeamManagementPage({
     <div className={styles.shell + ' ' + ui.management}>
       <header className={styles.header}>
         <div className={`${styles.headerGroup} ${ui.project}`}>
-          <label htmlFor="tc-mgmt-project-select" className={styles.muted}>
-            {t('projectFilterLabel')}
+          <label htmlFor="tc-mgmt-project-select" title={t('projectFilterLabel')}>
+            <ProjectGlyph kind="folder" />
           </label>
           <select
             id="tc-mgmt-project-select"
             className={styles.teamSelect}
             value={selectedTeam.id}
             disabled={drawerOpen}
+            aria-label={t('projectFilterLabel')}
             title={`${selectedTeam.name} (${selectedTeam.workspacePath})`}
             onChange={e => onSelectTeam(e.target.value)}
           >

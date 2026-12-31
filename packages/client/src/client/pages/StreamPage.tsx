@@ -387,7 +387,7 @@ export function StreamPage({
           <div className={styles.row}>
             <h3 className={styles.convTitle}>
               {activeThread?.kind === 'main'
-                ? `# ${t('sidebarMainChat')}`
+                ? t('sidebarMainChat')
                 : activeThread?.kind === 'dm'
                   ? `@${activeThread.title}`
                   : `💬 ${activeThread?.title ?? ''}`}

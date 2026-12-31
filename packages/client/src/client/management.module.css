@@ -41,7 +41,8 @@
   flex-wrap: wrap;
 }
 .management .project { max-width: 100%; min-width: 0; flex-wrap: nowrap; }
-.project label { flex: none; }
+.project label { display: inline-flex; align-items: center; flex: none; color: color-mix(in srgb, #6788cc 42%, var(--soft)); cursor: pointer; }
+.project label svg { width: 18px; height: 18px; }
 .project select { min-width: 0; text-overflow: ellipsis; }
 .stats { margin-left: auto; gap: 6px 17px; }
 .stat, .sub, .facts, .tag, .empty { font-size: 12px; color: var(--soft); }

@@ -1,6 +1,7 @@
 import React from 'react'
 import type { Team } from '@magic-agents/dsh-team-craft/shared'
 import { useI18n } from '../i18n.js'
+import { ProjectGlyph } from '../ProjectSidebarParts.js'
 import styles from '../styles.module.css'
 import theme from '../management.module.css'
 import ui from './project-page.module.css'
@@ -79,16 +80,18 @@ export function ProjectPage({
   const selected = options?.find(option => option.id === teamId)
   return (
     <div className={`${styles.shell} ${theme.projectTheme} ${ui.page}`}>
-      <header className={ui.header}>
-        <h3>{title}</h3>
+      <header className={ui.header} aria-label={title}>
         {options && options.length > 0 && onSelectTeam && teamId && (
           <div className={ui.project}>
-            <label htmlFor={selectId}>{t('projectFilterLabel')}</label>
+            <label htmlFor={selectId} title={t('projectFilterLabel')}>
+              <ProjectGlyph kind="folder" />
+            </label>
             <select
               id={selectId}
               className={styles.teamSelect}
               value={teamId}
               disabled={disableProjectSelect}
+              aria-label={t('projectFilterLabel')}
               title={selected?.label}
               onChange={event => onSelectTeam(event.target.value)}
             >

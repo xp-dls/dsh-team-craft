@@ -34,7 +34,8 @@
   border-bottom: 1px solid var(--line);
 }
 .project { display: flex; align-items: center; gap: 8px; min-width: 0; max-width: 100%; }
-.project label { flex: none; color: var(--soft); font-size: 12px; }
+.project label { display: inline-flex; align-items: center; flex: none; color: color-mix(in srgb, #6788cc 42%, var(--soft)); cursor: pointer; }
+.project label svg { width: 18px; height: 18px; }
 .project select { min-width: 0; text-overflow: ellipsis; }
 .header .tag, .headerAction { margin-left: auto; }
 .scroll, .history, .detail { min-height: 0; overflow: auto; scrollbar-width: thin; }
