@@ -58,6 +58,32 @@ export interface McpJsonConfig {
   readonly mcpServers: Readonly<Record<string, McpServerConfig>>
 }
 
+export type McpRuntimeSource = 'global' | 'npx-cache' | 'managed-cache' | 'remote' | 'command' | 'missing'
+
+export type McpReadinessState = 'ready' | 'needs-cache' | 'preparing' | 'needs-auth' | 'missing-dependency' | 'error'
+
+export interface McpServerStatusEntry {
+  readonly name: string
+  readonly transport: McpServerConfig['transport']
+  readonly state: McpReadinessState
+  readonly source: McpRuntimeSource
+  readonly packageSpec?: string
+  readonly version?: string
+  readonly canPrepare?: boolean
+  readonly missingBrowser?: boolean
+  readonly missingSecret?: string
+  readonly detail?: string
+}
+
+export interface McpStatusSnapshot {
+  readonly platform: string
+  readonly nodeAvailable: boolean
+  readonly chromeAvailable: boolean
+  readonly playwrightBrowserAvailable: boolean
+  readonly githubTokenConfigured: boolean
+  readonly servers: Readonly<Record<string, McpServerStatusEntry>>
+}
+
 export interface RoleYamlConfig {
   readonly apiVersion: 'team-craft/v1'
   readonly kind: 'Role'

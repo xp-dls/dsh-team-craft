@@ -78,6 +78,8 @@ export const TYPERT_REMOTE = createTypertRemoteInfo(
       'teamCraft/setRoleArchived': directMethod('setRoleArchived', 'Archive or restore an unassociated RolePack.', true),
       'teamCraft/deleteRolePack': directMethod('deleteRolePack', 'Delete an unassociated RolePack.', true),
       'teamCraft/previewRolePack': directMethod('previewRolePack', 'Preview 3-runtime materialization for a RolePack.', true),
+      'teamCraft/probeMcpStatus': directMethod('probeMcpStatus', 'Probe local MCP cache, browser dependencies, and secret readiness.', true),
+      'teamCraft/prepareMcpCache': directMethod('prepareMcpCache', 'Preinstall or update managed local MCP runtime cache for npx servers.', true),
       'teamCraft/listRunEvents': directMethod('listRunEvents', 'Read incremental run events for a run.', true),
       'teamCraft/cancelRun': directMethod('cancelRun', 'Cancel an active run.', true),
       'teamCraft/decideApproval': directMethod('decideApproval', 'Approve or deny a pending runtime permission request.', true),

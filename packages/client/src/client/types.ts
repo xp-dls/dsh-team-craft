@@ -6,6 +6,7 @@ import type {
   HumanGateMode,
   LoadedRolePack,
   MaterializationPreview,
+  McpStatusSnapshot,
   Member,
   MemberScope,
   Message,
@@ -144,6 +145,8 @@ export interface TeamCraftClientApi {
   setRoleArchived(req: { teamId: string; roleId: string; scope: RoleScope; archived: boolean }): Promise<LoadedRolePack>
   deleteRolePack(req: { teamId: string; roleId: string; scope: RoleScope }): Promise<void>
   previewRolePack(teamId: string, roleId: string, scope: RoleScope): Promise<MaterializationPreview>
+  probeMcpStatus?(req?: { mcpJsonText?: string }): Promise<McpStatusSnapshot>
+  prepareMcpCache?(req: { mcpJsonText: string; serverName?: string; forceUpdate?: boolean }): Promise<McpStatusSnapshot>
   listRunEvents(runId: string, afterSeq?: number): Promise<RunEvent[]>
   cancelRun(teamId: string, runId: string): Promise<void>
   decideApproval(req: { teamId: string; approvalId: string; decision: PermissionDecision }): Promise<Approval>

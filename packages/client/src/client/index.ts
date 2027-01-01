@@ -251,6 +251,8 @@ function registerUi(ctx: ClientContext): void {
       await callRemote('deleteRolePack', req)
     },
     previewRolePack: (teamId, roleId, scope) => callRemote('previewRolePack', { teamId, roleId, scope }),
+    probeMcpStatus: req => callRemote('probeMcpStatus', req ?? {}),
+    prepareMcpCache: req => callRemote('prepareMcpCache', req),
     listRunEvents: (runId, afterSeq) => callRemote('listRunEvents', { runId, afterSeq }),
     cancelRun: async (teamId, runId) => {
       await callRemote('cancelRun', { teamId, runId })

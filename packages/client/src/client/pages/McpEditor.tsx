@@ -1,6 +1,7 @@
-import React, { useState } from 'react'
+import React, { useEffect, useState } from 'react'
 import { z } from 'zod'
-import type { McpServerConfig } from '@magic-agents/dsh-team-craft/shared'
+import type { McpServerConfig, McpServerStatusEntry, McpStatusSnapshot } from '@magic-agents/dsh-team-craft/shared'
+import type { TeamCraftClientApi } from '../types.js'
 import { useI18n } from '../i18n.js'
 import { Icon } from '../Management.js'
 import { SkillDialog } from './SkillWorkspace.js'
@@ -46,6 +47,7 @@ interface McpEditorProps {
   json: string
   enabled: string[]
   initial?: string
+  api?: TeamCraftClientApi
   onApply: (json: string, enabled: string[]) => void
   onPending: (pending: boolean) => void
   onError: (message: string) => void
@@ -90,7 +92,7 @@ export function syncMcpRefs(enabled: readonly string[], names: readonly string[]
 type Action = 'add' | 'raw' | 'form' | 'remove' | 'auth'
 const example = JSON.stringify({ mcpServers: { docs: { transport: 'http', url: 'https://example.org/mcp' } } }, null, 2)
 
-export function McpEditor({ json, enabled, initial, onApply, onPending, onError }: McpEditorProps) {
+export function McpEditor({ json, enabled, initial, api, onApply, onPending, onError }: McpEditorProps) {
   const { t } = useI18n()
   const config = React.useMemo(() => readMcpServers(json), [json])
   const names = Object.keys(config?.servers ?? {})
@@ -100,7 +102,101 @@ export function McpEditor({ json, enabled, initial, onApply, onPending, onError 
   const [moreOpen, setMoreOpen] = useState(() => hasExtraConfig(draft))
   const [text, setText] = useState(json)
   const [error, setError] = useState('')
+  const [status, setStatus] = useState<McpStatusSnapshot | null>(null)
+  const [preparingServer, setPreparingServer] = useState<string | null>(null)
   const inputId = React.useId()
+
+  useEffect(() => {
+    const probe = api?.probeMcpStatus
+    if (!probe || !config) {
+      setStatus(null)
+      return
+    }
+    let stale = false
+    void probe({ mcpJsonText: json })
+      .then(snap => {
+        if (!stale) setStatus(snap)
+      })
+      .catch(() => {
+        // Status probe is advisory; never block MCP editing if host is older or offline.
+      })
+    return () => {
+      stale = true
+    }
+  }, [api, config, json])
+
+  const hasBackgroundPreparing =
+    preparingServer === null &&
+    Boolean(status && Object.values(status.servers).some(s => s.state === 'preparing'))
+
+  useEffect(() => {
+    const probe = api?.probeMcpStatus
+    if (!hasBackgroundPreparing || !probe || !config) return
+    let stale = false
+    const timer = window.setTimeout(() => {
+      void probe({ mcpJsonText: json })
+        .then(snap => {
+          if (!stale) setStatus(snap)
+        })
+        .catch(() => undefined)
+    }, 2000)
+    return () => {
+      stale = true
+      window.clearTimeout(timer)
+    }
+  }, [api, config, hasBackgroundPreparing, json, status])
+
+  async function handlePrepare(serverName: string, forceUpdate: boolean) {
+    if (!api?.prepareMcpCache || preparingServer) return
+    setPreparingServer(serverName)
+    onError('')
+    try {
+      const next = await api.prepareMcpCache({ mcpJsonText: json, serverName, forceUpdate })
+      setStatus(next)
+    } catch (err) {
+      onError(err instanceof Error ? err.message : String(err))
+      if (api.probeMcpStatus) {
+        void api.probeMcpStatus({ mcpJsonText: json }).then(setStatus).catch(() => undefined)
+      }
+    } finally {
+      setPreparingServer(prev => (prev === serverName ? null : prev))
+    }
+  }
+
+  function renderServerBadge(entryStatus: McpServerStatusEntry | undefined, key: string) {
+    if (!entryStatus) return null
+    const isPreparing = preparingServer === key || entryStatus.state === 'preparing'
+    const version = entryStatus.version ? `v${entryStatus.version}` : ''
+    let tone: 'ok' | 'warn' | 'info' | 'err' = 'ok'
+    let label = t('mcpStatusReady')
+    if (isPreparing) {
+      tone = 'info'
+      label = t('mcpStatusPreparing')
+    } else if (entryStatus.state === 'ready') {
+      tone = 'ok'
+      if (entryStatus.source === 'global') label = t('mcpStatusGlobal', { version }).trim()
+      else if (entryStatus.source === 'npx-cache') label = t('mcpStatusNpxCache', { version }).trim()
+      else if (entryStatus.source === 'managed-cache') label = t('mcpStatusManagedCache', { version }).trim()
+      else label = t('mcpStatusReady')
+    } else if (entryStatus.state === 'needs-cache') {
+      tone = 'warn'
+      label = t('mcpStatusNeedsCache')
+    } else if (entryStatus.state === 'needs-auth') {
+      tone = 'warn'
+      label = t('mcpStatusNeedsAuth', { secret: entryStatus.missingSecret ?? 'GITHUB_MCP_TOKEN' })
+    } else if (entryStatus.state === 'missing-dependency') {
+      tone = 'warn'
+      label = entryStatus.missingBrowser ? t('mcpStatusMissingBrowser') : t('mcpStatusMissingCmd')
+    } else {
+      tone = 'err'
+      label = t('mcpStatusError')
+    }
+    return (
+      <span className={css.status} data-tone={tone} title={entryStatus.detail ?? label}>
+        {label}
+      </span>
+    )
+  }
 
   function open(next: Action | null, name = '') {
     const fields = serverDraft(name, config?.servers[name])
@@ -242,15 +338,37 @@ export function McpEditor({ json, enabled, initial, onApply, onPending, onError 
             const preset = matchPreset(key, entry)
             const name = preset?.name ?? key
             const active = enabled.includes(key)
+            const entryStatus = status?.servers[key]
+            const isCachedNpx =
+              entryStatus?.source === 'global' ||
+              entryStatus?.source === 'npx-cache' ||
+              entryStatus?.source === 'managed-cache'
+            const canPrepare = Boolean(api?.prepareMcpCache && entryStatus?.canPrepare)
             return <div key={key} className={css.row}>
               <McpLogo preset={preset} />
               <div className={css.copy}>
                 <strong>{name}</strong>
-                <p className={ui.sub}>{t(preset ? 'mcpPreset' : 'mcpSource')} · {entry.transport}</p>
+                <div className={css.metaLine}>
+                  <span className={ui.sub}>{t(preset ? 'mcpPreset' : 'mcpSource')} · {entry.transport}</span>
+                  {renderServerBadge(entryStatus, key)}
+                </div>
               </div>
               <div className={css.tools}>
                 {preset?.key === 'github' && <button type="button" className={css.auth}
                   onClick={() => open('auth')}>{t('mcpAuth')}</button>}
+                {canPrepare && (
+                  <button
+                    type="button"
+                    className={css.cacheAction}
+                    disabled={preparingServer !== null || entryStatus?.state === 'preparing'}
+                    aria-label={t(isCachedNpx ? 'mcpUpdateCacheName' : 'mcpPreinstallName', { name })}
+                    onClick={() => void handlePrepare(key, isCachedNpx)}
+                  >
+                    {preparingServer === key || entryStatus?.state === 'preparing'
+                      ? t('mcpStatusPreparing')
+                      : t(isCachedNpx ? 'mcpUpdateCache' : 'mcpPreinstall')}
+                  </button>
+                )}
                 <label className={css.toggle}>
                   <input type="checkbox" role="switch" checked={active} aria-label={t('mcpToggle', { name })}
                     onChange={() => commit(json, active ? enabled.filter(ref => ref !== key) : [...enabled, key])} />

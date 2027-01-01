@@ -3745,4 +3745,70 @@ describe('TeamCraftApp Multi-Project Sidebar & Pages Web UI', () => {
       upsertFiles: [{ relativePath: 'scripts/run.sh', encoding: 'utf8', content: 'echo ok\n' }],
     })
   })
+
+  it('displays MCP readiness badges and runs one-click preinstall/update in McpEditor', async () => {
+    const snap = buildFixtureSnapshot()
+    const probeMcpStatus = vi.fn(async (req?: { mcpJsonText?: string }) => {
+      const parsed = JSON.parse(req?.mcpJsonText || '{"mcpServers":{}}') as { mcpServers?: Record<string, unknown> }
+      const keys = Object.keys(parsed.mcpServers ?? {})
+      const servers: Record<string, {
+        readonly name: string
+        readonly transport: 'stdio' | 'http' | 'streamable-http'
+        readonly state: 'ready' | 'needs-cache' | 'needs-auth'
+        readonly source: 'npx-cache' | 'managed-cache' | 'remote' | 'missing'
+        readonly version?: string
+        readonly canPrepare?: boolean
+        readonly missingSecret?: string
+      }> = {}
+      if (keys.includes('github')) {
+        servers.github = { name: 'github', transport: 'http', state: 'needs-auth', source: 'remote', missingSecret: 'GITHUB_MCP_TOKEN' }
+      }
+      if (keys.includes('chrome-devtools')) {
+        servers['chrome-devtools'] = { name: 'chrome-devtools', transport: 'stdio', state: 'needs-cache', source: 'missing', canPrepare: true }
+      }
+      if (keys.includes('playwright')) {
+        servers.playwright = { name: 'playwright', transport: 'stdio', state: 'ready', source: 'npx-cache', version: '0.5.0', canPrepare: true }
+      }
+      return {
+        platform: 'win32',
+        nodeAvailable: true,
+        chromeAvailable: true,
+        playwrightBrowserAvailable: false,
+        githubTokenConfigured: false,
+        servers,
+      }
+    })
+    const prepareMcpCache = vi.fn(async (_req: { mcpJsonText: string; serverName?: string; forceUpdate?: boolean }) => ({
+      platform: 'win32',
+      nodeAvailable: true,
+      chromeAvailable: true,
+      playwrightBrowserAvailable: false,
+      githubTokenConfigured: false,
+      servers: {
+        github: { name: 'github', transport: 'http' as const, state: 'needs-auth' as const, source: 'remote' as const, missingSecret: 'GITHUB_MCP_TOKEN' },
+        'chrome-devtools': { name: 'chrome-devtools', transport: 'stdio' as const, state: 'ready' as const, source: 'managed-cache' as const, version: '0.12.0', canPrepare: true },
+        playwright: { name: 'playwright', transport: 'stdio' as const, state: 'ready' as const, source: 'npx-cache' as const, version: '0.5.0', canPrepare: true },
+      },
+    }))
+
+    render(<TeamCraftApp api={makeMockApi(snap, { probeMcpStatus, prepareMcpCache })} initialTeamId="team-1" locale="en-US" />)
+    fireEvent.click(await screen.findByRole('button', { name: 'More' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Roles & Members' }))
+    fireEvent.click(await screen.findByRole('button', { name: /\+ Create RolePack/ }))
+    const drawer = within(screen.getByRole('dialog'))
+    fireEvent.click(drawer.getByRole('button', { name: 'MCP' }))
+    fireEvent.click(drawer.getByRole('button', { name: 'Add GitHub MCP' }))
+    fireEvent.click(drawer.getByRole('button', { name: 'Add Chrome DevTools MCP' }))
+    fireEvent.click(drawer.getByRole('button', { name: 'Add Playwright MCP' }))
+
+    expect(await drawer.findByText('Missing GITHUB_MCP_TOKEN')).toBeTruthy()
+    expect(await drawer.findByText('Not preinstalled (auto-downloads on first run)')).toBeTruthy()
+    expect(await drawer.findByText('Ready · local npx cache v0.5.0')).toBeTruthy()
+
+    fireEvent.click(drawer.getByRole('button', { name: 'Preinstall Chrome DevTools MCP' }))
+    await waitFor(() => expect(prepareMcpCache).toHaveBeenCalledTimes(1))
+    expect(prepareMcpCache.mock.calls[0]![0]).toMatchObject({ serverName: 'chrome-devtools', forceUpdate: false })
+    expect(await drawer.findByText('Ready · managed cache v0.12.0')).toBeTruthy()
+    expect(drawer.getByRole('button', { name: 'Update cached Chrome DevTools MCP' })).toBeTruthy()
+  })
 })

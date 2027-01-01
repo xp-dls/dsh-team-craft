@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { assertInsideRoot, memberDirName, validateRolePackConfig } from '@magic-agents/dsh-team-craft/shared'
-import { resolveMcpSecrets, RolePackStore, WorktreeManager } from '@magic-agents/dsh-team-craft/host'
+import { McpRuntimeManager, parseNpxPackageInvocation, resolveMcpSecrets, RolePackStore, WorktreeManager } from '@magic-agents/dsh-team-craft/host'
 
 const tempDirs: string[] = []
 
@@ -424,5 +424,169 @@ budget:
     expect(renamed.files?.map(f => f.relativePath)).toEqual(['references/guide.md', 'scripts/run.py'])
     const diskPy = await readFile(join(renamed.skillDir, 'scripts', 'run.py'), 'utf8')
     expect(diskPy).toBe('print("v2")\n')
+  })
+
+  it('reuses global/_npx packages without duplicate installs, supports single-flight prewarm, and normalizes Windows stdio commands', async () => {
+    // 1. parseNpxPackageInvocation handles scoped, unscoped, -p, and rejects unsafe specs
+    expect(parseNpxPackageInvocation('npx', ['-y', 'chrome-devtools-mcp@latest', '--isolated'])).toEqual({
+      packageSpec: 'chrome-devtools-mcp@latest',
+      packageName: 'chrome-devtools-mcp',
+      requestedVersion: 'latest',
+      binArgs: ['--isolated'],
+    })
+    expect(parseNpxPackageInvocation('npx.cmd', ['-y', '@playwright/mcp@latest', '--isolated'])).toEqual({
+      packageSpec: '@playwright/mcp@latest',
+      packageName: '@playwright/mcp',
+      requestedVersion: 'latest',
+      binArgs: ['--isolated'],
+    })
+    expect(parseNpxPackageInvocation('npx', ['-y', '../evil'])).toBeNull()
+    expect(parseNpxPackageInvocation('python', ['-m', 'mcp'])).toBeNull()
+
+    const root = await makeTempDir('tc-mcp-cache-')
+    const globalRoot = join(root, 'global-nm')
+    const npxRoot = join(root, 'npm-cache', '_npx')
+    const managedRoot = join(root, 'mcp-runtime')
+    const binDir = join(root, 'bin')
+    const fakeNode = join(binDir, 'node.exe')
+    const fakeNpxCli = join(binDir, 'npx-cli.js')
+    const fakeChrome = join(root, 'chrome.exe')
+    const fakeToolCmd = join(binDir, 'custom-mcp.cmd')
+    const fakeToolExe = join(binDir, 'uvx.exe')
+    await mkdir(binDir, { recursive: true })
+    await writeFile(fakeNode, '', 'utf8')
+    await writeFile(fakeNpxCli, '// npx cli', 'utf8')
+    await writeFile(fakeChrome, '', 'utf8')
+    await writeFile(fakeToolCmd, '@echo off', 'utf8')
+    await writeFile(fakeToolExe, '', 'utf8')
+
+    // Populate Tier 2 (`_npx` cache) with chrome-devtools-mcp v0.10.0
+    const npxPkgDir = join(npxRoot, 'hash-abc', 'node_modules', 'chrome-devtools-mcp')
+    await mkdir(join(npxPkgDir, 'dist'), { recursive: true })
+    await writeFile(
+      join(npxPkgDir, 'package.json'),
+      JSON.stringify({ name: 'chrome-devtools-mcp', version: '0.10.0', bin: { 'chrome-devtools-mcp': './dist/index.js' } }),
+      'utf8',
+    )
+    await writeFile(join(npxPkgDir, 'dist', 'index.js'), '// chrome devtools mcp', 'utf8')
+
+    // Populate Tier 1 (`global`) with @playwright/mcp v0.5.0
+    const globalPwDir = join(globalRoot, '@playwright', 'mcp')
+    await mkdir(globalPwDir, { recursive: true })
+    await writeFile(
+      join(globalPwDir, 'package.json'),
+      JSON.stringify({ name: '@playwright/mcp', version: '0.5.0', bin: './cli.js' }),
+      'utf8',
+    )
+    await writeFile(join(globalPwDir, 'cli.js'), '// playwright mcp', 'utf8')
+
+    let installCalls = 0
+    const manager = new McpRuntimeManager({
+      cacheRootDir: managedRoot,
+      platform: 'win32',
+      env: { PATH: binDir, ComSpec: 'C:\\Windows\\System32\\cmd.exe' },
+      globalNodeModulesDirs: [globalRoot],
+      npxCacheDirs: [npxRoot],
+      nodeExecutable: fakeNode,
+      npxCliPath: fakeNpxCli,
+      chromePaths: [fakeChrome],
+      playwrightBrowsersDirs: [],
+      installer: async ({ targetDir, packageSpec }) => {
+        installCalls += 1
+        const pkgName = packageSpec.startsWith('@')
+          ? packageSpec.slice(0, packageSpec.indexOf('@', packageSpec.indexOf('/') + 1))
+          : packageSpec.split('@')[0]!
+        const pkgDir = join(targetDir, 'node_modules', ...pkgName.split('/'))
+        await mkdir(pkgDir, { recursive: true })
+        await writeFile(
+          join(pkgDir, 'package.json'),
+          JSON.stringify({ name: pkgName, version: '9.9.9', bin: './entry.js' }),
+          'utf8',
+        )
+        await writeFile(join(pkgDir, 'entry.js'), '// managed entry', 'utf8')
+      },
+    })
+
+    const mcpConfig = {
+      mcpServers: {
+        'chrome-devtools': {
+          transport: 'stdio' as const,
+          command: 'npx',
+          args: ['-y', 'chrome-devtools-mcp@latest', '--isolated'],
+        },
+        playwright: {
+          transport: 'stdio' as const,
+          command: 'npx',
+          args: ['-y', '@playwright/mcp@latest', '--isolated'],
+        },
+        uncached: {
+          transport: 'stdio' as const,
+          command: 'npx',
+          args: ['-y', 'fresh-mcp-pkg@latest', '--port', '0'],
+        },
+        winCmd: {
+          transport: 'stdio' as const,
+          command: 'custom-mcp',
+          args: ['--stdio'],
+        },
+        winExe: {
+          transport: 'stdio' as const,
+          command: 'uvx',
+          args: ['mcp-server-fetch'],
+        },
+        github: {
+          transport: 'http' as const,
+          url: 'https://api.githubcopilot.com/mcp/',
+          headers: { Authorization: 'Bearer ${secret:GITHUB_MCP_TOKEN}' },
+        },
+      },
+    }
+
+    // 2. Probe before any managed install: global + _npx reused, uncached needs-cache, github needs-auth
+    const statusBefore = await manager.probeMcpStatus(mcpConfig, () => undefined)
+    expect(statusBefore.chromeAvailable).toBe(true)
+    expect(statusBefore.githubTokenConfigured).toBe(false)
+    expect(statusBefore.servers['chrome-devtools']).toMatchObject({ state: 'ready', source: 'npx-cache', version: '0.10.0', canPrepare: true })
+    expect(statusBefore.servers.playwright).toMatchObject({ state: 'ready', source: 'global', version: '0.5.0', canPrepare: true })
+    expect(statusBefore.servers.uncached).toMatchObject({ state: 'needs-cache', source: 'missing', canPrepare: true })
+    expect(statusBefore.servers.github).toMatchObject({ state: 'needs-auth', missingSecret: 'GITHUB_MCP_TOKEN' })
+
+    // 3. ensurePackageReady does NOT duplicate global or _npx installs
+    await manager.ensurePackageReady(parseNpxPackageInvocation('npx', ['-y', 'chrome-devtools-mcp@latest'])!)
+    await manager.ensurePackageReady(parseNpxPackageInvocation('npx', ['-y', '@playwright/mcp@latest'])!)
+    expect(installCalls).toBe(0)
+
+    // 4. prepareRuntimeMcp rewrites cached npx to direct node.exe <entry.js>, uncached npx to node.exe <npx-cli.js>, .cmd -> cmd.exe, .exe -> abs path
+    const prepared = await manager.prepareRuntimeMcp(mcpConfig)
+    expect(prepared.mcpServers['chrome-devtools']?.command).toBe(fakeNode)
+    expect(prepared.mcpServers['chrome-devtools']?.args).toEqual([join(npxPkgDir, 'dist', 'index.js'), '--isolated'])
+    expect(prepared.mcpServers.playwright?.command).toBe(fakeNode)
+    expect(prepared.mcpServers.playwright?.args).toEqual([join(globalPwDir, 'cli.js'), '--isolated'])
+    expect(prepared.mcpServers.uncached?.command).toBe(fakeNode)
+    expect(prepared.mcpServers.uncached?.args).toEqual([fakeNpxCli, '-y', 'fresh-mcp-pkg@latest', '--port', '0'])
+    expect(prepared.mcpServers.winCmd?.command).toBe('C:\\Windows\\System32\\cmd.exe')
+    expect(prepared.mcpServers.winCmd?.args).toEqual(['/d', '/s', '/c', fakeToolCmd, '--stdio'])
+    expect(prepared.mcpServers.winExe?.command).toBe(fakeToolExe)
+
+    // 5. Single-flight deduplication installs uncached package once, and forceUpdate updates chrome-devtools into managed cache
+    const uncachedInv = parseNpxPackageInvocation('npx', ['-y', 'fresh-mcp-pkg@latest'])!
+    const [r1, r2] = await Promise.all([
+      manager.ensurePackageReady(uncachedInv),
+      manager.ensurePackageReady(uncachedInv),
+    ])
+    expect(installCalls).toBe(1)
+    expect(r1.source).toBe('managed-cache')
+    expect(r2.entryPath).toBe(r1.entryPath)
+
+    const updatedChrome = await manager.ensurePackageReady(
+      parseNpxPackageInvocation('npx', ['-y', 'chrome-devtools-mcp@latest'])!,
+      { forceUpdate: true },
+    )
+    expect(updatedChrome.source).toBe('managed-cache')
+    expect(updatedChrome.version).toBe('9.9.9')
+    const statusAfter = await manager.probeMcpStatus(mcpConfig, k => (k === 'GITHUB_MCP_TOKEN' ? 'ghp_test' : undefined))
+    expect(statusAfter.servers['chrome-devtools']).toMatchObject({ state: 'ready', source: 'managed-cache', version: '9.9.9' })
+    expect(statusAfter.servers.uncached).toMatchObject({ state: 'ready', source: 'managed-cache', version: '9.9.9' })
+    expect(statusAfter.servers.github).toMatchObject({ state: 'ready', source: 'remote' })
   })
 })

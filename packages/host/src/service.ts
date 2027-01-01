@@ -24,6 +24,7 @@ import {
   HUMAN_ACTOR_ID,
   HUMAN_MENTION_ALIASES,
   isDshVersionCompatible,
+  mcpJsonSchema,
   memberDirName,
   okResult,
   RESERVED_MCP_TEAM_NAME,
@@ -41,6 +42,8 @@ import {
   type HumanGateMode,
   type LoadedRolePack,
   type MaterializationPreview,
+  type McpJsonConfig,
+  type McpStatusSnapshot,
   type Member,
   type MemberScope,
   type MemberState,
@@ -96,6 +99,7 @@ import {
   type PlannedDeliveryBucket,
 } from './queue-planner.js'
 import { resolveMcpSecrets, RolePackStore, type RolePackSaveInput } from './rolepack-store.js'
+import { McpRuntimeManager, parseNpxPackageInvocation } from './mcp-runtime-cache.js'
 import {
   detectDefaultVerificationCommands,
   formatProjectSpecPromptSection,
@@ -339,6 +343,7 @@ export function extractMentions(body: string): string[] {
 export class TeamCraftEngine {
   readonly store: TeamCraftStoreRouter
   readonly rolePacks: RolePackStore
+  readonly mcpRuntime: McpRuntimeManager
   readonly worktrees: WorktreeManager
   readonly bridgeServer: TeamBridgeServer
   readonly fileLeases = new SharedFileLeaseManager()
@@ -391,6 +396,7 @@ export class TeamCraftEngine {
 
     this.store = new TeamCraftStoreRouter(join(this.dataDir, 'registry.sqlite'))
     this.rolePacks = new RolePackStore(join(this.dataDir, 'roles'), options.bundledRolesDir)
+    this.mcpRuntime = new McpRuntimeManager({ cacheRootDir: join(this.dataDir, 'mcp-runtime') })
     this.worktrees = new WorktreeManager(join(this.dataDir, 'worktrees'))
     this.bridgeServer = new TeamBridgeServer({
       dispatch: async ({ memberId, toolName, args }) => this.executeToolCall(memberId, toolName, args),
@@ -1057,10 +1063,47 @@ export class TeamCraftEngine {
       }
     }
     this.emitChange(teamId, ['roles', 'members'])
+    // Background prewarm for enabled `npx` MCP servers (skips already-installed global/_npx packages).
+    this.mcpRuntime.prewarmEnabledServers(saved.mcp, saved.config.capabilities.mcp)
     return {
       ...saved,
       archived: this.store.isRoleArchived(teamId, saved.id, saved.scope),
     }
+  }
+
+  private parseMcpConfigText(mcpJsonText?: string): McpJsonConfig {
+    if (!mcpJsonText?.trim()) return { mcpServers: {} }
+    try {
+      const parsed = mcpJsonSchema.safeParse(JSON.parse(mcpJsonText))
+      if (parsed.success) return parsed.data
+    } catch {
+      // ignore invalid draft json while user is typing
+    }
+    return { mcpServers: {} }
+  }
+
+  async probeMcpStatus(input?: { readonly mcpJsonText?: string }): Promise<McpStatusSnapshot> {
+    const mcp = this.parseMcpConfigText(input?.mcpJsonText)
+    return this.mcpRuntime.probeMcpStatus(mcp, this.resolveSecret)
+  }
+
+  async prepareMcpCache(input: {
+    readonly mcpJsonText: string
+    readonly serverName?: string
+    readonly forceUpdate?: boolean
+  }): Promise<McpStatusSnapshot> {
+    const mcp = this.parseMcpConfigText(input.mcpJsonText)
+    const entries = input.serverName
+      ? (mcp.mcpServers[input.serverName] ? [[input.serverName, mcp.mcpServers[input.serverName]!] as const] : [])
+      : Object.entries(mcp.mcpServers)
+
+    for (const [, server] of entries) {
+      if (server.transport !== 'stdio' || !server.command) continue
+      const parsed = parseNpxPackageInvocation(server.command, server.args)
+      if (!parsed) continue
+      await this.mcpRuntime.ensurePackageReady(parsed, { forceUpdate: input.forceUpdate === true })
+    }
+    return this.mcpRuntime.probeMcpStatus(mcp, this.resolveSecret)
   }
 
   async readRoleSkillFile(
@@ -5556,7 +5599,8 @@ export class TeamCraftEngine {
       workflowSection: promptDocs.workflowSection,
     })
     const resolvedMcp = resolveMcpSecrets(role.mcp, this.resolveSecret, role.config.capabilities.mcp)
-    const roleWithSecrets: LoadedRolePack = { ...role, mcp: resolvedMcp }
+    const preparedMcp = await this.mcpRuntime.prepareRuntimeMcp(resolvedMcp)
+    const roleWithSecrets: LoadedRolePack = { ...role, mcp: preparedMcp }
 
     // Issue a Session-scoped Bearer token ONLY for external runtimes (Codex / Antigravity).
     let bridge: BridgeConnectionSpec | undefined

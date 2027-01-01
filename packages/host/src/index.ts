@@ -23,6 +23,7 @@ import {
   type HumanGateMode,
   type LoadedRolePack,
   type MaterializationPreview,
+  type McpStatusSnapshot,
   type Member,
   type MemberScope,
   type Message,
@@ -63,6 +64,7 @@ export * from './storage.js'
 export * from './store-router.js'
 export * from './file-lease.js'
 export * from './rolepack-store.js'
+export * from './mcp-runtime-cache.js'
 export * from './worktree-manager.js'
 export * from './prompt-assembler.js'
 export * from './queue-planner.js'
@@ -478,6 +480,20 @@ export class TeamCraftHostService extends TypertRemoteService {
   @Remote('previewRolePack')
   async previewRolePack(req: { teamId: string; roleId: string; scope: RoleScope }): Promise<MaterializationPreview> {
     return this.engine.previewRolePack(req.teamId, req.roleId, req.scope)
+  }
+
+  @Remote('probeMcpStatus')
+  async probeMcpStatus(req?: { mcpJsonText?: string }): Promise<McpStatusSnapshot> {
+    return this.engine.probeMcpStatus(req)
+  }
+
+  @Remote('prepareMcpCache')
+  async prepareMcpCache(req: {
+    mcpJsonText: string
+    serverName?: string
+    forceUpdate?: boolean
+  }): Promise<McpStatusSnapshot> {
+    return this.engine.prepareMcpCache(req)
   }
 
   @Remote('listRunEvents')

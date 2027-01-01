@@ -482,7 +482,7 @@ export function RoleEditor({ request, api, teamId, onClose, onSaved }: EditorPro
             </label>
           </div>
           <div className={ui.fields} hidden={tab !== 'mcp'}>
-            <McpEditor json={json} enabled={mcpEnabled} initial={request.server}
+            <McpEditor json={json} enabled={mcpEnabled} initial={request.server} api={api}
               onError={setError} onPending={setPending}
               onApply={(text, refs) => { patch(['capabilities', 'mcp'], refs); setJson(text); setMcpDirty(true) }} />
           </div>
