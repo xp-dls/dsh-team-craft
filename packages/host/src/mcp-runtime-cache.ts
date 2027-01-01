@@ -752,11 +752,15 @@ export class McpRuntimeManager {
    * Prepare `mcp.mcpServers` right before handing them to any of the 5 runtime adapters:
    * - Rewrites resolved `npx` packages (global / `_npx` / managed cache) to direct `node <bin.js>`
    * - Awaits any active single-flight prewarm for the package so runtimes don't time out cold-starting
+   * - When `autoInstallOnMiss` is true, installs missing `npx` packages into managed cache first
    * - Applies Windows command normalization (`npx-cli.js` / `.exe` / `cmd.exe /d /s /c`) as fallback
    */
   async prepareRuntimeMcp(
     mcp: McpJsonConfig,
-    options?: { readonly onWaitingPrewarm?: (serverName: string, packageSpec: string) => void },
+    options?: {
+      readonly autoInstallOnMiss?: boolean
+      readonly onWaitingPrewarm?: (serverName: string, packageSpec: string) => void
+    },
   ): Promise<McpJsonConfig> {
     const out: Record<string, McpServerConfig> = {}
     const nodeExec = await this.findNodeExecutable()
@@ -776,6 +780,9 @@ export class McpRuntimeManager {
           if (pending) {
             options?.onWaitingPrewarm?.(name, parsed.packageSpec)
             resolved = await pending.catch(() => null)
+          } else if (options?.autoInstallOnMiss) {
+            options?.onWaitingPrewarm?.(name, parsed.packageSpec)
+            resolved = await this.ensurePackageReady(parsed, { forceUpdate: false }).catch(() => null)
           }
         }
         if (resolved && nodeExec) {

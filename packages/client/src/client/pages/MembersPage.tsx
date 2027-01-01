@@ -1,7 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type {
+  LibrarySnapshot,
   Member,
+  MemberLibraryBindings,
   MemberScope,
   RoleScope,
   RuntimeKind,
@@ -27,6 +29,7 @@ import {
 } from '../MemberAvatar.js'
 import { buildMemberColorIndexMap } from '../member-colors.js'
 import { EditMemberModal } from '../EditMemberModal.js'
+import { MemberLibraryBindingsSection } from './LibraryEditors.js'
 import { ModelOverrideDropdown, ReasoningEffortSelect } from '../ModelOverrideDropdown.js'
 import { Directory, Drawer, Icon, useDirectoryFilter } from '../Management.js'
 import ui from '../management.module.css'
@@ -54,6 +57,8 @@ export function MembersPage({ tabs, snapshot, api, onRefresh, onDrawerOpenChange
   const [modelOverride, setModelOverride] = useState('')
   const [reasoningEffort, setReasoningEffort] = useState('')
   const [selectedModelInfo, setSelectedModelInfo] = useState<RuntimeModelInfo | undefined>(undefined)
+  const [addBindings, setAddBindings] = useState<MemberLibraryBindings>({ mcpAssetIds: [], skillAssetIds: [] })
+  const [librarySnapshot, setLibrarySnapshot] = useState<LibrarySnapshot | null>(null)
   const [addError, setAddError] = useState<string | null>(null)
   const [addBusy, setAddBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -83,6 +88,20 @@ export function MembersPage({ tabs, snapshot, api, onRefresh, onDrawerOpenChange
     onDrawerOpenChange?.(addOpen || editingMember !== null)
     return () => onDrawerOpenChange?.(false)
   }, [addOpen, editingMember, onDrawerOpenChange])
+
+  useEffect(() => {
+    if (!api.listLibraryAssets) return
+    let stale = false
+    void api
+      .listLibraryAssets({ includeStatus: false })
+      .then(res => {
+        if (!stale) setLibrarySnapshot(res.library)
+      })
+      .catch(() => undefined)
+    return () => {
+      stale = true
+    }
+  }, [api, snapshot.members])
 
   useEffect(() => {
     if (!deletingMember) return
@@ -145,6 +164,7 @@ export function MembersPage({ tabs, snapshot, api, onRefresh, onDrawerOpenChange
     setModelOverride('')
     setReasoningEffort('')
     setSelectedModelInfo(undefined)
+    setAddBindings({ mcpAssetIds: [], skillAssetIds: [] })
     setAddError(null)
     const first = snapshot.roles.find(r => !r.archived)
     if (first) {
@@ -219,6 +239,9 @@ export function MembersPage({ tabs, snapshot, api, onRefresh, onDrawerOpenChange
         ...(modelOverride.trim() ? { modelOverride: modelOverride.trim() } : {}),
         ...(reasoningEffort.trim() ? { reasoningEffort: reasoningEffort.trim() } : {}),
         avatar,
+        ...(addBindings.mcpAssetIds.length > 0 || addBindings.skillAssetIds.length > 0 || (addBindings.disabledRoleMcps?.length ?? 0) > 0
+          ? { libraryBindings: addBindings }
+          : {}),
       })
       setAddOpen(false)
       setHandle('')
@@ -226,6 +249,7 @@ export function MembersPage({ tabs, snapshot, api, onRefresh, onDrawerOpenChange
       setModelOverride('')
       setReasoningEffort('')
       setSelectedModelInfo(undefined)
+      setAddBindings({ mcpAssetIds: [], skillAssetIds: [] })
       setSelectedId(created.id)
       dirState.reset()
       await onRefresh().catch(err => setError(String(err)))
@@ -489,6 +513,43 @@ export function MembersPage({ tabs, snapshot, api, onRefresh, onDrawerOpenChange
                 )}
               </div>
             )}
+            {selected && (selected.libraryBindings || (role && (role.config.capabilities.mcp.some(m => m !== 'team') || role.skills.some(s => s.source === 'role')))) && (
+              <section className={ui.section}>
+                <h3><Icon name="plug" />{t('memberLibraryEffectiveHeading')}</h3>
+                <div className={ui.wrap} style={{ marginTop: 8 }}>
+                  {(role?.config.capabilities.mcp ?? [])
+                    .filter(m => m !== 'team' && Boolean(role?.mcp.mcpServers[m]))
+                    .map(m => {
+                      const off = selected.libraryBindings?.disabledRoleMcps?.includes(m)
+                      return (
+                        <span key={`role-mcp:${m}`} className={ui.tag}>
+                          MCP: {m} · {t(off ? 'memberLibrarySourceDisabled' : 'memberLibrarySourceRole')}
+                        </span>
+                      )
+                    })}
+                  {(selected.libraryBindings?.mcpAssetIds ?? []).map(assetId => {
+                    const found = librarySnapshot?.mcpAssets.find(a => a.id === assetId)
+                    return (
+                      <span key={`lib-mcp:${assetId}`} className={ui.tag} data-default="true">
+                        {found
+                          ? `MCP: ${found.name} (${found.serverKey}) · ${t('memberLibrarySourceLibrary')}`
+                          : t('memberLibraryMissingAsset', { id: assetId })}
+                      </span>
+                    )
+                  })}
+                  {(selected.libraryBindings?.skillAssetIds ?? []).map(skillId => {
+                    const found = librarySnapshot?.skillAssets.find(s => s.id === skillId)
+                    return (
+                      <span key={`lib-skill:${skillId}`} className={ui.tag} data-default="true">
+                        {found
+                          ? `Skill: ${found.name} · ${t('memberLibrarySourceLibrary')}`
+                          : t('memberLibraryMissingAsset', { id: skillId })}
+                      </span>
+                    )
+                  })}
+                </div>
+              </section>
+            )}
             <h3>{t('membersRecentRunsHeading', { count: memberRuns.length })}</h3>
             {memberRuns.slice(0, 6).map(r => (
               <div
@@ -650,6 +711,14 @@ export function MembersPage({ tabs, snapshot, api, onRefresh, onDrawerOpenChange
                 />
               </div>
             </div>
+
+            <MemberLibraryBindingsSection
+              role={selectedRole}
+              api={api}
+              value={addBindings}
+              onChange={setAddBindings}
+              disabled={addBusy}
+            />
 
             {addError && (
               <p style={{ color: 'var(--dsw-alias-state-error-primary, #cf222e)', margin: '0 0 8px' }}>{addError}</p>

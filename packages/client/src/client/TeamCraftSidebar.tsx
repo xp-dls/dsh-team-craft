@@ -351,7 +351,7 @@ export function TeamCraftSidebar({
 
   const isMoreNavPageActive =
     !nav.viewingMemberSessionId &&
-    (nav.page === 'management' || nav.page === 'workflow' || nav.page === 'runs' || nav.page === 'settings')
+    (nav.page === 'management' || nav.page === 'workflow' || nav.page === 'library' || nav.page === 'runs' || nav.page === 'settings')
 
   if (!wide) {
     return (
@@ -797,6 +797,13 @@ export function TeamCraftSidebar({
               onClick={() => onSelectPage('workflow')}
             >
               <span>{t('tabWorkflow')}</span>
+            </button>
+            <button
+              type="button"
+              className={`${styles.tcSidebarNavBtn} ${nav.page === 'library' && !nav.viewingMemberSessionId ? styles.tcSidebarNavBtnActive : ''}`}
+              onClick={() => onSelectPage('library')}
+            >
+              <span>{t('tabLibrary')}</span>
             </button>
             <button
               type="button"

@@ -21,10 +21,14 @@ import {
   type ChangeNotification,
   type HealthSnapshot,
   type HumanGateMode,
+  type LibraryMcpAsset,
+  type LibrarySkillAsset,
+  type LibrarySnapshot,
   type LoadedRolePack,
   type MaterializationPreview,
   type McpStatusSnapshot,
   type Member,
+  type MemberLibraryBindings,
   type MemberScope,
   type Message,
   type PermissionDecision,
@@ -65,6 +69,7 @@ export * from './store-router.js'
 export * from './file-lease.js'
 export * from './rolepack-store.js'
 export * from './mcp-runtime-cache.js'
+export * from './library-store.js'
 export * from './worktree-manager.js'
 export * from './prompt-assembler.js'
 export * from './queue-planner.js'
@@ -223,6 +228,7 @@ export class TeamCraftHostService extends TypertRemoteService {
     modelOverride?: string
     reasoningEffort?: string
     avatar?: string
+    libraryBindings?: MemberLibraryBindings
     requestId?: string
   }): Promise<Member> {
     return this.engine.addMember(req)
@@ -266,6 +272,7 @@ export class TeamCraftHostService extends TypertRemoteService {
     modelOverride?: string
     reasoningEffort?: string
     avatar?: string
+    libraryBindings?: MemberLibraryBindings | null
     requestId?: string
   }): Promise<Member> {
     return this.engine.updateMember(req)
@@ -489,11 +496,47 @@ export class TeamCraftHostService extends TypertRemoteService {
 
   @Remote('prepareMcpCache')
   async prepareMcpCache(req: {
-    mcpJsonText: string
+    mcpJsonText?: string
     serverName?: string
+    libraryAssetId?: string
     forceUpdate?: boolean
   }): Promise<McpStatusSnapshot> {
     return this.engine.prepareMcpCache(req)
+  }
+
+  @Remote('listLibraryAssets')
+  async listLibraryAssets(req?: { includeStatus?: boolean }): Promise<{
+    readonly library: LibrarySnapshot
+    readonly mcpStatus?: McpStatusSnapshot
+  }> {
+    return this.engine.listLibraryAssets(req)
+  }
+
+  @Remote('saveLibraryMcpAsset')
+  async saveLibraryMcpAsset(req: Parameters<TeamCraftEngine['saveLibraryMcpAsset']>[0]): Promise<LibraryMcpAsset> {
+    return this.engine.saveLibraryMcpAsset(req)
+  }
+
+  @Remote('deleteLibraryMcpAsset')
+  async deleteLibraryMcpAsset(req: { assetId: string }): Promise<{ ok: true }> {
+    await this.engine.deleteLibraryMcpAsset(req.assetId)
+    return { ok: true }
+  }
+
+  @Remote('saveLibrarySkillAsset')
+  async saveLibrarySkillAsset(req: Parameters<TeamCraftEngine['saveLibrarySkillAsset']>[0]): Promise<LibrarySkillAsset> {
+    return this.engine.saveLibrarySkillAsset(req)
+  }
+
+  @Remote('readLibrarySkillFile')
+  async readLibrarySkillFile(req: { assetId: string; relativePath: string }): Promise<RoleSkillFileContent> {
+    return this.engine.readLibrarySkillFile(req.assetId, req.relativePath)
+  }
+
+  @Remote('deleteLibrarySkillAsset')
+  async deleteLibrarySkillAsset(req: { assetId: string }): Promise<{ ok: true }> {
+    await this.engine.deleteLibrarySkillAsset(req.assetId)
+    return { ok: true }
   }
 
   @Remote('listRunEvents')

@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { assertInsideRoot, memberDirName, validateRolePackConfig } from '@magic-agents/dsh-team-craft/shared'
-import { McpRuntimeManager, parseNpxPackageInvocation, resolveMcpSecrets, RolePackStore, WorktreeManager } from '@magic-agents/dsh-team-craft/host'
+import { LibraryStore, McpRuntimeManager, parseNpxPackageInvocation, resolveMcpSecrets, RolePackStore, WorktreeManager } from '@magic-agents/dsh-team-craft/host'
 
 const tempDirs: string[] = []
 
@@ -588,5 +588,134 @@ budget:
     expect(statusAfter.servers['chrome-devtools']).toMatchObject({ state: 'ready', source: 'managed-cache', version: '9.9.9' })
     expect(statusAfter.servers.uncached).toMatchObject({ state: 'ready', source: 'managed-cache', version: '9.9.9' })
     expect(statusAfter.servers.github).toMatchObject({ state: 'ready', source: 'remote' })
+
+    // 6. autoInstallOnMiss installs a never-seen default-role package on first session launch and rewrites to direct node <entry.js>
+    const waited: string[] = []
+    const autoPrepared = await manager.prepareRuntimeMcp(
+      {
+        mcpServers: {
+          brandNew: {
+            transport: 'stdio',
+            command: 'npx',
+            args: ['-y', 'default-role-mcp@latest', '--isolated'],
+          },
+        },
+      },
+      {
+        autoInstallOnMiss: true,
+        onWaitingPrewarm: (serverName, spec) => waited.push(`${serverName}:${spec}`),
+      },
+    )
+    expect(waited).toEqual(['brandNew:default-role-mcp@latest'])
+    expect(autoPrepared.mcpServers.brandNew?.command).toBe(fakeNode)
+    expect(autoPrepared.mcpServers.brandNew?.args?.[0]).toContain('default-role-mcp')
+    expect(autoPrepared.mcpServers.brandNew?.args?.[1]).toBe('--isolated')
+  })
+
+  it('manages global MCP/Skill assets with host-local secrets vault and never leaks plaintext secrets', async () => {
+    const libRoot = await makeTempDir('tc-library-')
+    const store = new LibraryStore(libRoot)
+
+    // 1. Create two GitHub account instances sharing serverKey "github" (Option 1)
+    const workGh = await store.saveMcpAsset({
+      id: 'github-work',
+      name: 'GitHub MCP (Work)',
+      presetKey: 'github',
+      serverKey: 'github',
+      config: { transport: 'http', url: 'https://api.githubcopilot.com/mcp/' },
+      secretSlots: [
+        {
+          secretId: 'mcp:github-work:Authorization',
+          target: 'header',
+          fieldName: 'Authorization',
+          prefix: 'Bearer ',
+          fallbackEnvVar: 'GITHUB_MCP_TOKEN',
+        },
+      ],
+      secretValues: { 'mcp:github-work:Authorization': 'ghp_work_secret_9988' },
+      mode: 'create',
+    })
+    const personalGh = await store.saveMcpAsset({
+      id: 'github-personal',
+      name: 'GitHub MCP (Personal)',
+      presetKey: 'github',
+      serverKey: 'github',
+      config: { transport: 'http', url: 'https://api.githubcopilot.com/mcp/' },
+      secretSlots: [
+        {
+          secretId: 'mcp:github-personal:Authorization',
+          target: 'header',
+          fieldName: 'Authorization',
+          prefix: 'Bearer ',
+          fallbackEnvVar: 'GITHUB_MCP_TOKEN',
+        },
+      ],
+      secretValues: { 'mcp:github-personal:Authorization': 'ghp_personal_secret_1122' },
+      mode: 'create',
+    })
+
+    // Returned metadata must mask secrets and mcp-assets.json must never contain plaintext tokens
+    expect(workGh.secretSlots?.[0]?.configured).toBe(true)
+    expect(workGh.secretSlots?.[0]?.maskedHint).toBe('ghp_••••9988')
+    expect(JSON.stringify(workGh)).not.toContain('ghp_work_secret_9988')
+    const rawAssetsJson = await readFile(store.mcpAssetsFile, 'utf8')
+    expect(rawAssetsJson).not.toContain('ghp_work_secret_9988')
+    expect(rawAssetsJson).not.toContain('ghp_personal_secret_1122')
+
+    // Runtime resolution injects the right per-account token in memory
+    const resolvedWork = await store.resolveMcpAssetForRuntime('github-work', () => undefined)
+    const resolvedPersonal = await store.resolveMcpAssetForRuntime('github-personal', () => undefined)
+    expect(resolvedWork?.serverKey).toBe('github')
+    expect(resolvedWork?.config.headers?.Authorization).toBe('Bearer ghp_work_secret_9988')
+    expect(resolvedPersonal?.config.headers?.Authorization).toBe('Bearer ghp_personal_secret_1122')
+
+    // Rotating the secret changes contentHash so bound members are marked stale
+    const rotated = await store.saveMcpAsset({
+      id: 'github-work',
+      sourceId: 'github-work',
+      name: 'GitHub MCP (Work)',
+      presetKey: 'github',
+      serverKey: 'github',
+      config: { transport: 'http', url: 'https://api.githubcopilot.com/mcp/' },
+      secretSlots: [
+        {
+          secretId: 'mcp:github-work:Authorization',
+          target: 'header',
+          fieldName: 'Authorization',
+          prefix: 'Bearer ',
+          fallbackEnvVar: 'GITHUB_MCP_TOKEN',
+        },
+      ],
+      secretValues: { 'mcp:github-work:Authorization': 'ghp_rotated_secret_7766' },
+      mode: 'edit',
+    })
+    expect(rotated.contentHash).not.toBe(workGh.contentHash)
+    expect(rotated.secretSlots?.[0]?.maskedHint).toBe('ghp_••••7766')
+
+    // 2. Multi-file Skill asset CRUD, read, rename, delete
+    const createdSkill = await store.saveSkillAsset({
+      id: 'shared-pptx',
+      content: '---\nname: shared-pptx\ndescription: Shared PPT builder\n---\n# Steps\n',
+      upsertFiles: [{ relativePath: 'scripts/render.py', encoding: 'utf8', content: 'print("pptx")\n' }],
+      mode: 'create',
+    })
+    expect(createdSkill.files.map(f => f.relativePath)).toEqual(['scripts/render.py'])
+    const scriptContent = await store.readSkillAssetFile('shared-pptx', 'scripts/render.py')
+    expect(scriptContent.content).toBe('print("pptx")\n')
+
+    const renamedSkill = await store.saveSkillAsset({
+      id: 'workbuddy-pptx',
+      sourceId: 'shared-pptx',
+      content: '---\nname: workbuddy-pptx\ndescription: Shared PPT builder\n---\n# Steps\n',
+      mode: 'edit',
+    })
+    expect(renamedSkill.id).toBe('workbuddy-pptx')
+    expect(renamedSkill.files.map(f => f.relativePath)).toEqual(['scripts/render.py'])
+
+    await store.deleteSkillAsset('workbuddy-pptx')
+    await store.deleteMcpAsset('github-personal')
+    const snap = await store.getSnapshot()
+    expect(snap.mcpAssets.map(a => a.id)).toEqual(['github-work'])
+    expect(snap.skillAssets).toEqual([])
   })
 })

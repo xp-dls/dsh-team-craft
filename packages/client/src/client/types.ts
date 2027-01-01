@@ -4,10 +4,16 @@ import type {
   Approval,
   HealthSnapshot,
   HumanGateMode,
+  LibraryMcpAsset,
+  LibraryMcpSecretSlot,
+  LibrarySkillAsset,
+  LibrarySnapshot,
   LoadedRolePack,
   MaterializationPreview,
+  McpServerConfig,
   McpStatusSnapshot,
   Member,
+  MemberLibraryBindings,
   MemberScope,
   Message,
   PermissionDecision,
@@ -17,6 +23,7 @@ import type {
   RunEvent,
   RuntimeKind,
   RuntimeModelsSnapshot,
+  SkillAssetUpsert,
   Task,
   TaskDiffResult,
   TaskStatus,
@@ -41,8 +48,9 @@ export type TeamCraftTab =
   | 'approvals'
   | 'settings'
 
-export type TeamCraftPage = 'conversation' | 'management' | 'workflow' | 'runs' | 'tasks' | 'approvals' | 'settings'
+export type TeamCraftPage = 'conversation' | 'management' | 'workflow' | 'library' | 'runs' | 'tasks' | 'approvals' | 'settings'
 export type TeamManagementSubTab = 'roles' | 'members'
+export type LibrarySubTab = 'mcp' | 'skills'
 export type ProjectSpecSubTab = 'project' | 'collaboration'
 
 export interface DshWorkspaceChoice {
@@ -79,6 +87,7 @@ export interface TeamCraftClientApi {
     modelOverride?: string
     reasoningEffort?: string
     avatar?: string
+    libraryBindings?: MemberLibraryBindings
   }): Promise<Member>
   setMemberState(req: { teamId: string; memberId: string; state: 'idle' | 'paused' | 'archived' }): Promise<Member>
   clearMemberQueue?(req: { teamId: string; memberId: string }): Promise<{ readonly cleared: number }>
@@ -91,6 +100,7 @@ export interface TeamCraftClientApi {
     modelOverride?: string
     reasoningEffort?: string
     avatar?: string
+    libraryBindings?: MemberLibraryBindings | null
   }): Promise<Member>
   deleteMember(req: { teamId: string; memberId: string }): Promise<void>
   rebuildMemberSession(teamId: string, memberId: string): Promise<Member>
@@ -146,7 +156,31 @@ export interface TeamCraftClientApi {
   deleteRolePack(req: { teamId: string; roleId: string; scope: RoleScope }): Promise<void>
   previewRolePack(teamId: string, roleId: string, scope: RoleScope): Promise<MaterializationPreview>
   probeMcpStatus?(req?: { mcpJsonText?: string }): Promise<McpStatusSnapshot>
-  prepareMcpCache?(req: { mcpJsonText: string; serverName?: string; forceUpdate?: boolean }): Promise<McpStatusSnapshot>
+  prepareMcpCache?(req: { mcpJsonText?: string; serverName?: string; libraryAssetId?: string; forceUpdate?: boolean }): Promise<McpStatusSnapshot>
+  listLibraryAssets?(req?: { includeStatus?: boolean }): Promise<{ readonly library: LibrarySnapshot; readonly mcpStatus?: McpStatusSnapshot }>
+  saveLibraryMcpAsset?(req: {
+    id: string
+    sourceId?: string
+    name: string
+    description?: string
+    presetKey?: 'github' | 'chrome-devtools' | 'playwright'
+    serverKey: string
+    config: McpServerConfig
+    secretSlots?: readonly Omit<LibraryMcpSecretSlot, 'configured' | 'maskedHint'>[]
+    secretValues?: Readonly<Record<string, string | null>>
+    mode?: 'create' | 'edit'
+  }): Promise<LibraryMcpAsset>
+  deleteLibraryMcpAsset?(req: { assetId: string }): Promise<void>
+  saveLibrarySkillAsset?(req: {
+    id: string
+    sourceId?: string
+    content: string
+    upsertFiles?: readonly SkillAssetUpsert[]
+    deleteFiles?: readonly string[]
+    mode?: 'create' | 'edit'
+  }): Promise<LibrarySkillAsset>
+  readLibrarySkillFile?(req: { assetId: string; relativePath: string }): Promise<RoleSkillFileContent>
+  deleteLibrarySkillAsset?(req: { assetId: string }): Promise<void>
   listRunEvents(runId: string, afterSeq?: number): Promise<RunEvent[]>
   cancelRun(teamId: string, runId: string): Promise<void>
   decideApproval(req: { teamId: string; approvalId: string; decision: PermissionDecision }): Promise<Approval>

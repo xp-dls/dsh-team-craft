@@ -6,6 +6,7 @@ import { TeamCraftDataStore, TeamCraftNavigation } from './navigation.js'
 import { TeamCraftSidebar } from './TeamCraftSidebar.js'
 import { StreamPage } from './pages/StreamPage.js'
 import { TeamManagementPage } from './pages/TeamManagementPage.js'
+import { LibraryPage } from './pages/LibraryPage.js'
 import { WorkflowPage, formatWorkflowTemplateLabel } from './pages/WorkflowPage.js'
 import { RunsPage } from './pages/RunsPage.js'
 import { TasksPage } from './pages/TasksPage.js'
@@ -542,6 +543,16 @@ function TeamCraftAppInner({
             onSelectTeam={teamId => localNav.selectProject(teamId)}
             onSelectSubTab={subTab => localNav.selectSpecTab(subTab)}
             onRefresh={teamId => localStore.refreshTeam(teamId)}
+            onRefreshAll={() => localStore.refreshAll()}
+          />
+        )}
+
+        {nav.page === 'library' && (
+          <LibraryPage
+            snapshots={allSnapshots}
+            subTab={nav.libraryTab}
+            api={api}
+            onSelectSubTab={subTab => localNav.selectLibraryTab(subTab)}
             onRefreshAll={() => localStore.refreshAll()}
           />
         )}

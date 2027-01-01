@@ -26,6 +26,7 @@ import {
   type LedgerOpRecord,
   type LedgerOpType,
   type Member,
+  type MemberLibraryBindings,
   type MemberScope,
   type MemberState,
   type Message,
@@ -144,6 +145,7 @@ CREATE TABLE IF NOT EXISTS members (
   model_override TEXT,
   reasoning_effort TEXT,
   avatar TEXT,
+  library_bindings_json TEXT,
   config_hash TEXT NOT NULL,
   config_stale INTEGER NOT NULL DEFAULT 0,
   binding_json TEXT,
@@ -370,6 +372,9 @@ export class TeamCraftStore {
     }
     if (!memberCols.some(c => c.name === 'avatar')) {
       this.db.exec('ALTER TABLE members ADD COLUMN avatar TEXT')
+    }
+    if (!memberCols.some(c => c.name === 'library_bindings_json')) {
+      this.db.exec('ALTER TABLE members ADD COLUMN library_bindings_json TEXT')
     }
     const messageCols = this.db.prepare('PRAGMA table_info(messages)').all() as Array<{ name: string }>
     if (!messageCols.some(c => c.name === 'task_id')) {
@@ -764,9 +769,9 @@ export class TeamCraftStore {
           .prepare(
             `INSERT INTO members(
               id, team_id, member_scope, role_id, role_scope, runtime, handle, display_name, state,
-              dm_thread_id, model_override, reasoning_effort, avatar, config_hash, config_stale, binding_json, worktree_json,
+              dm_thread_id, model_override, reasoning_effort, avatar, library_bindings_json, config_hash, config_stale, binding_json, worktree_json,
               consecutive_failures, last_error, active_run_id, created_at, updated_at
-            ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, NULL, 0, NULL, NULL, ?, ?)`,
+            ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, NULL, 0, NULL, NULL, ?, ?)`,
           )
           .run(
             String(p.memberId),
@@ -782,6 +787,7 @@ export class TeamCraftStore {
             p.modelOverride ? String(p.modelOverride) : null,
             p.reasoningEffort ? String(p.reasoningEffort) : null,
             p.avatar ? String(p.avatar) : null,
+            p.libraryBindings ? JSON.stringify(p.libraryBindings) : null,
             String(p.configHash ?? ''),
             op.at,
             op.at,
@@ -819,6 +825,16 @@ export class TeamCraftStore {
           this.db
             .prepare('UPDATE members SET avatar = ?, updated_at = ? WHERE id = ?')
             .run(p.avatar ? String(p.avatar) : null, op.at, memberId)
+        }
+        if (p.libraryBindings !== undefined) {
+          this.db
+            .prepare('UPDATE members SET library_bindings_json = ?, updated_at = ? WHERE id = ?')
+            .run(p.libraryBindings ? JSON.stringify(p.libraryBindings) : null, op.at, memberId)
+        }
+        if (p.configStale !== undefined) {
+          this.db
+            .prepare('UPDATE members SET config_stale = ?, updated_at = ? WHERE id = ?')
+            .run(p.configStale ? 1 : 0, op.at, memberId)
         }
         if (p.configHash !== undefined) {
           this.db
@@ -1630,6 +1646,7 @@ export class TeamCraftStore {
       ...(r.model_override ? { modelOverride: String(r.model_override) } : {}),
       ...(r.reasoning_effort ? { reasoningEffort: String(r.reasoning_effort) } : {}),
       ...(r.avatar ? { avatar: String(r.avatar) } : {}),
+      ...(r.library_bindings_json ? { libraryBindings: JSON.parse(String(r.library_bindings_json)) as MemberLibraryBindings } : {}),
       configHash: String(r.config_hash),
       configStale: Boolean(r.config_stale),
       ...(r.binding_json ? { binding: JSON.parse(String(r.binding_json)) as RuntimeRef } : {}),
@@ -2279,9 +2296,9 @@ export class TeamCraftStore {
       const insMember = this.db.prepare(
         `INSERT INTO members(
           id, team_id, member_scope, role_id, role_scope, runtime, handle, display_name, state, dm_thread_id,
-          model_override, reasoning_effort, avatar, config_hash, config_stale, binding_json, worktree_json,
+          model_override, reasoning_effort, avatar, library_bindings_json, config_hash, config_stale, binding_json, worktree_json,
           consecutive_failures, last_error, active_run_id, created_at, updated_at
-        ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       for (const r of memberRows) {
         const nextState =
@@ -2302,6 +2319,7 @@ export class TeamCraftStore {
           r.model_override ? String(r.model_override) : null,
           r.reasoning_effort ? String(r.reasoning_effort) : null,
           r.avatar ? String(r.avatar) : null,
+          r.library_bindings_json ? String(r.library_bindings_json) : null,
           String(r.config_hash ?? ''),
           Number(r.config_stale ?? 0),
           null, // clear machine/session binding on clone

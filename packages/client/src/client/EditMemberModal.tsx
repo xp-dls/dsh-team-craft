@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom'
 import type {
   LoadedRolePack,
   Member,
+  MemberLibraryBindings,
   MemberScope,
   RuntimeKind,
   RuntimeModelInfo,
@@ -17,6 +18,7 @@ import {
 import { ModelOverrideDropdown, ReasoningEffortSelect } from './ModelOverrideDropdown.js'
 import type { TeamCraftClientApi } from './types.js'
 import { Drawer } from './Management.js'
+import { MemberLibraryBindingsSection } from './pages/LibraryEditors.js'
 import ui from './management.module.css'
 import styles from './styles.module.css'
 
@@ -53,6 +55,9 @@ export function EditMemberModal({
   const [modelOverride, setModelOverride] = useState(member?.modelOverride ?? '')
   const [reasoningEffort, setReasoningEffort] = useState(member?.reasoningEffort ?? '')
   const [selectedModelInfo, setSelectedModelInfo] = useState<RuntimeModelInfo | undefined>(undefined)
+  const [libraryBindings, setLibraryBindings] = useState<MemberLibraryBindings>(
+    member?.libraryBindings ?? { mcpAssetIds: [], skillAssetIds: [] },
+  )
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -71,6 +76,7 @@ export function EditMemberModal({
     setModelOverride(member.modelOverride ?? '')
     setReasoningEffort(member.reasoningEffort ?? '')
     setSelectedModelInfo(undefined)
+    setLibraryBindings(member.libraryBindings ?? { mcpAssetIds: [], skillAssetIds: [] })
     setError(null)
   }, [open, member, toneIdx])
 
@@ -123,6 +129,11 @@ export function EditMemberModal({
     setBusy(true)
     setError(null)
     try {
+      const hasBindings =
+        libraryBindings.mcpAssetIds.length > 0 ||
+        libraryBindings.skillAssetIds.length > 0 ||
+        (libraryBindings.disabledRoleMcps?.length ?? 0) > 0
+      const hadBindings = Boolean(member.libraryBindings)
       await api.updateMember({
         teamId: team.id,
         memberId: member.id,
@@ -131,6 +142,7 @@ export function EditMemberModal({
         modelOverride: modelOverride.trim(),
         reasoningEffort: reasoningEffort.trim(),
         avatar,
+        ...(hasBindings || hadBindings ? { libraryBindings: hasBindings ? libraryBindings : null } : {}),
       })
       await onSaved()
       onClose()
@@ -279,6 +291,14 @@ export function EditMemberModal({
           />
         </div>
       </div>
+
+      <MemberLibraryBindingsSection
+        role={matchedRole}
+        api={api}
+        value={libraryBindings}
+        onChange={setLibraryBindings}
+        disabled={busy}
+      />
 
       {error && (
         <p style={{ color: 'var(--dsw-alias-state-error-primary, #cf222e)', margin: '4px 0 0' }}>

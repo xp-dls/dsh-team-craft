@@ -393,14 +393,13 @@ describe('TeamCraftApp Multi-Project Sidebar & Pages Web UI', () => {
     click('MCP')
     const headings = drawer.getAllByRole('heading').map(h => h.textContent)
     expect(headings.slice(-2)).toEqual(['Role MCP servers', 'Add MCP servers'])
-    click('Add GitHub MCP')
+    // Decision #2: GitHub preset is consolidated into Asset Library, not shown in RoleEditor catalog.
+    expect(drawer.queryByRole('button', { name: 'Add GitHub MCP' })).toBeNull()
+    expect(drawer.getByText(/Asset Library/)).toBeTruthy()
     click('Add Chrome DevTools MCP')
     click('Add Playwright MCP')
-    expect(drawer.queryByRole('button', { name: 'Add GitHub MCP' })).toBeNull()
-    click('Set up access')
-    expect(drawer.getByText(/GITHUB_MCP_TOKEN/)).toBeTruthy()
-    click('OK')
-    fireEvent.click(drawer.getByRole('switch', { name: 'Enable GitHub MCP' }))
+    expect(drawer.queryByRole('button', { name: 'Add Chrome DevTools MCP' })).toBeNull()
+    fireEvent.click(drawer.getByRole('switch', { name: 'Enable Chrome DevTools MCP' }))
     click('Custom server')
     const input = drawer.getByRole('textbox', { name: 'mcp.json' })
     const fill = (value: string) => fireEvent.change(input, { target: { value } })
@@ -411,7 +410,7 @@ describe('TeamCraftApp Multi-Project Sidebar & Pages Web UI', () => {
     expect(drawer.getByRole('alert').textContent).toMatch(/URL/)
     fill('{"mcpServers":{"team":{"command":"bad"}}}')
     expect(drawer.getByRole('alert').textContent).toMatch(/team/)
-    fill('{"mcpServers":{"github":{"command":"conflict"},"docs":{"command":"docs"}}}')
+    fill('{"mcpServers":{"playwright":{"command":"conflict"},"docs":{"command":"docs"}}}')
     click('Apply to role')
     expect(drawer.getByRole('alert').textContent).toMatch(/already exists/)
     fill('{"mcpServers":{"docs":{"command":"docs","extension":1},"temp":{"command":"temp"}}}')
@@ -421,13 +420,12 @@ describe('TeamCraftApp Multi-Project Sidebar & Pages Web UI', () => {
     click('Remove')
     click('mcp.json')
     click('Apply to role')
-    expect((drawer.getByRole('switch', { name: 'Enable GitHub MCP' }) as HTMLInputElement).checked).toBe(false)
+    expect((drawer.getByRole('switch', { name: 'Enable Chrome DevTools MCP' }) as HTMLInputElement).checked).toBe(false)
     click('Create RolePack')
     await waitFor(() => expect(saveRolePack).toHaveBeenCalledTimes(1))
     const payload = saveRolePack.mock.calls[0]![0]
-    expect(parse(payload.roleYamlText).capabilities.mcp).toEqual(['team', 'chrome-devtools', 'playwright', 'docs'])
+    expect(parse(payload.roleYamlText).capabilities.mcp).toEqual(['team', 'playwright', 'docs'])
     const servers = JSON.parse(payload.mcpJsonText!).mcpServers
-    expect(servers.github.headers.Authorization).toBe('Bearer ${secret:GITHUB_MCP_TOKEN}')
     expect(servers['chrome-devtools'].args).toContain('chrome-devtools-mcp@latest')
     expect(servers.playwright.args).toContain('@playwright/mcp@latest')
     expect(servers.docs.extension).toBe(1)
@@ -699,7 +697,7 @@ describe('TeamCraftApp Multi-Project Sidebar & Pages Web UI', () => {
     expect(collapsedNavButtons).toEqual(['Tasks', 'Approvals', 'More'])
     fireEvent.click(screen.getByRole('button', { name: 'More' }))
     const expandedNavButtons = Array.from(nav.querySelectorAll('button')).map(btn => btn.textContent?.replace(/\d+$/, '').trim())
-    expect(expandedNavButtons).toEqual(['Tasks', 'Approvals', 'More', 'Roles & Members', 'Project Specs', 'Runs', 'Settings & Health'])
+    expect(expandedNavButtons).toEqual(['Tasks', 'Approvals', 'More', 'Roles & Members', 'Project Specs', 'Asset Library', 'Runs', 'Settings & Health'])
 
     // Conversation header has NO thread switcher, NO New Chat, NO Refresh, and HAS Right Sidebar toggle button
     expect(screen.queryByLabelText('Thread:')).toBeNull()
@@ -3797,11 +3795,9 @@ describe('TeamCraftApp Multi-Project Sidebar & Pages Web UI', () => {
     fireEvent.click(await screen.findByRole('button', { name: /\+ Create RolePack/ }))
     const drawer = within(screen.getByRole('dialog'))
     fireEvent.click(drawer.getByRole('button', { name: 'MCP' }))
-    fireEvent.click(drawer.getByRole('button', { name: 'Add GitHub MCP' }))
     fireEvent.click(drawer.getByRole('button', { name: 'Add Chrome DevTools MCP' }))
     fireEvent.click(drawer.getByRole('button', { name: 'Add Playwright MCP' }))
 
-    expect(await drawer.findByText('Missing GITHUB_MCP_TOKEN')).toBeTruthy()
     expect(await drawer.findByText('Not preinstalled (auto-downloads on first run)')).toBeTruthy()
     expect(await drawer.findByText('Ready · local npx cache v0.5.0')).toBeTruthy()
 
@@ -3810,5 +3806,131 @@ describe('TeamCraftApp Multi-Project Sidebar & Pages Web UI', () => {
     expect(prepareMcpCache.mock.calls[0]![0]).toMatchObject({ serverName: 'chrome-devtools', forceUpdate: false })
     expect(await drawer.findByText('Ready · managed cache v0.12.0')).toBeTruthy()
     expect(drawer.getByRole('button', { name: 'Update cached Chrome DevTools MCP' })).toBeTruthy()
+  })
+
+  it('manages multi-account GitHub MCPs and Skill assets in Asset Library and enforces Option 1 serverKey mutual exclusion on members', async () => {
+    const snap = buildFixtureSnapshot()
+    const mcpAssets = [
+      {
+        id: 'github-work',
+        name: 'GitHub MCP (Work)',
+        presetKey: 'github' as const,
+        serverKey: 'github',
+        config: { transport: 'http' as const, url: 'https://api.githubcopilot.com/mcp/' },
+        secretSlots: [
+          {
+            secretId: 'mcp:github-work:Authorization',
+            target: 'header' as const,
+            fieldName: 'Authorization',
+            prefix: 'Bearer ',
+            fallbackEnvVar: 'GITHUB_MCP_TOKEN',
+            configured: true,
+            maskedHint: 'ghp_••••9988',
+          },
+        ],
+        contentHash: 'aaaa1111',
+        updatedAt: new Date().toISOString(),
+      },
+      {
+        id: 'github-personal',
+        name: 'GitHub MCP (Personal)',
+        presetKey: 'github' as const,
+        serverKey: 'github',
+        config: { transport: 'http' as const, url: 'https://api.githubcopilot.com/mcp/' },
+        secretSlots: [
+          {
+            secretId: 'mcp:github-personal:Authorization',
+            target: 'header' as const,
+            fieldName: 'Authorization',
+            prefix: 'Bearer ',
+            fallbackEnvVar: 'GITHUB_MCP_TOKEN',
+            configured: true,
+            maskedHint: 'ghp_••••1122',
+          },
+        ],
+        contentHash: 'bbbb2222',
+        updatedAt: new Date().toISOString(),
+      },
+    ]
+    const skillAssets = [
+      {
+        id: 'workbuddy-pptx',
+        name: 'workbuddy-pptx',
+        description: 'Reusable PPT builder skill',
+        skillDir: '/lib/skills/workbuddy-pptx',
+        skillFile: '/lib/skills/workbuddy-pptx/SKILL.md',
+        content: '---\nname: workbuddy-pptx\ndescription: Reusable PPT builder skill\n---\n# Steps\n',
+        files: [{ relativePath: 'scripts/render.py', sizeBytes: 120, isText: true }],
+        contentHash: 'cccc3333',
+        updatedAt: new Date().toISOString(),
+      },
+    ]
+
+    const listLibraryAssets = vi.fn(async () => ({
+      library: { mcpAssets, skillAssets },
+      mcpStatus: {
+        platform: 'win32',
+        nodeAvailable: true,
+        chromeAvailable: true,
+        playwrightBrowserAvailable: false,
+        githubTokenConfigured: true,
+        servers: {
+          'github-work': { name: 'github-work', transport: 'http' as const, state: 'ready' as const, source: 'remote' as const },
+          'github-personal': { name: 'github-personal', transport: 'http' as const, state: 'ready' as const, source: 'remote' as const },
+        },
+      },
+    }))
+    const addMember = vi.fn(async (req: Parameters<TeamCraftClientApi['addMember']>[0]) => ({
+      ...snap.members[0]!,
+      id: 'member-new-1',
+      handle: req.handle,
+      displayName: req.displayName ?? req.handle,
+      libraryBindings: req.libraryBindings,
+    }))
+
+    render(<TeamCraftApp api={makeMockApi(snap, { listLibraryAssets, addMember })} initialTeamId="team-1" locale="en-US" />)
+    fireEvent.click(await screen.findByRole('button', { name: 'More' }))
+
+    // 1. Open standalone Asset Library page (under More -> below Project Specs), verify separate MCP & Skills tabs + single Import folder button
+    fireEvent.click(await screen.findByRole('button', { name: 'Asset Library' }))
+    expect(await screen.findByText(/ghp_••••9988/)).toBeTruthy()
+    // MCP tab shows only MCP assets, not Skill assets
+    expect(screen.queryByRole('button', { name: /workbuddy-pptx/ })).toBeNull()
+    // Switch to Skills tab
+    fireEvent.click(screen.getByRole('button', { name: /^Skills \(1\)/ }))
+    expect(await screen.findByText('scripts/render.py')).toBeTruthy()
+    // Open New Skill Asset drawer and verify ONLY ONE "Import folder" button exists
+    fireEvent.click(screen.getByRole('button', { name: /\+ New Skill Asset/ }))
+    const skillDrawer = within(screen.getByRole('dialog'))
+    expect(skillDrawer.getAllByRole('button', { name: 'Import folder' })).toHaveLength(1)
+    fireEvent.click(skillDrawer.getAllByRole('button', { name: 'Cancel' })[0]!)
+
+    // 2. Navigate to Roles & Members -> Members tab, open Add Member drawer, verify Option 1 mutual exclusion on serverKey "github"
+    fireEvent.click(screen.getByRole('button', { name: 'Roles & Members' }))
+    expect(screen.queryByRole('button', { name: /^Asset Library \(/ })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: /^Members/ }))
+    fireEvent.click(await screen.findByRole('button', { name: /\+ Add Member/ }))
+    const drawer = within(screen.getByRole('dialog'))
+    fireEvent.change(drawer.getByLabelText(/Member handle/i), { target: { value: 'alice' } })
+    const workCheckbox = (await drawer.findByLabelText(/GitHub MCP \(Work\)/)) as HTMLInputElement
+    const personalCheckbox = drawer.getByLabelText(/GitHub MCP \(Personal\)/) as HTMLInputElement
+    const pptxCheckbox = drawer.getByLabelText(/workbuddy-pptx/) as HTMLInputElement
+
+    fireEvent.click(workCheckbox)
+    expect(workCheckbox.checked).toBe(true)
+    expect(personalCheckbox.checked).toBe(false)
+
+    // Selecting Personal (same serverKey "github") automatically replaces Work
+    fireEvent.click(personalCheckbox)
+    expect(personalCheckbox.checked).toBe(true)
+    expect(workCheckbox.checked).toBe(false)
+
+    fireEvent.click(pptxCheckbox)
+    fireEvent.click(drawer.getByRole('button', { name: 'Add Member' }))
+    await waitFor(() => expect(addMember).toHaveBeenCalledTimes(1))
+    expect(addMember.mock.calls[0]![0].libraryBindings).toEqual({
+      mcpAssetIds: ['github-personal'],
+      skillAssetIds: ['workbuddy-pptx'],
+    })
   })
 })

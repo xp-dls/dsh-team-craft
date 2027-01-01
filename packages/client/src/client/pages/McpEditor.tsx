@@ -389,7 +389,7 @@ export function McpEditor({ json, enabled, initial, api, onApply, onPending, onE
         </button>
       </div>
       <div className={css.cards}>
-        {presets.map(p => {
+        {presets.filter(p => p.key !== 'github').map(p => {
           const entry = config?.servers[p.key]
           const added = entry && matchPreset(p.key, entry)
           return <div className={css.card} key={p.key}>
@@ -404,6 +404,7 @@ export function McpEditor({ json, enabled, initial, api, onApply, onPending, onE
         })}
       </div>
       <p className={ui.sub}>{t('mcpBrowserHint')}</p>
+      <p className={ui.sub}>{t('mcpGithubLibraryHint')}</p>
     </section>
 
     {(action === 'raw' || action === 'add') && <SkillDialog className={css.dialog}

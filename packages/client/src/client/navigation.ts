@@ -1,10 +1,11 @@
 import type { Team, TeamSnapshot, WorkflowTemplateRecord } from '@magic-agents/dsh-team-craft/shared'
-import type { ProjectSpecSubTab, TeamCraftClientApi, TeamCraftPage, TeamManagementSubTab } from './types.js'
+import type { LibrarySubTab, ProjectSpecSubTab, TeamCraftClientApi, TeamCraftPage, TeamManagementSubTab } from './types.js'
 
 export interface TeamCraftNavState {
   readonly mode: 'normal' | 'team-craft'
   readonly page: TeamCraftPage
   readonly managementTab: TeamManagementSubTab
+  readonly libraryTab: LibrarySubTab
   readonly specTab: ProjectSpecSubTab
   readonly activeTeamId: string
   readonly activeThreadId: string
@@ -23,6 +24,7 @@ export class TeamCraftNavigation {
       mode: initial?.mode ?? 'normal',
       page: initial?.page ?? 'conversation',
       managementTab: initial?.managementTab ?? 'roles',
+      libraryTab: initial?.libraryTab ?? 'mcp',
       specTab: initial?.specTab ?? 'project',
       activeTeamId: initial?.activeTeamId ?? '',
       activeThreadId: initial?.activeThreadId ?? '',
@@ -106,6 +108,17 @@ export class TeamCraftNavigation {
       page: 'management',
       managementTab,
       ...(teamId !== undefined ? { activeTeamId: teamId } : {}),
+      viewingMemberSessionId: undefined,
+      showNewProjectModal: false,
+      nativeHostActive: false,
+    })
+  }
+
+  selectLibraryTab(libraryTab: LibrarySubTab): void {
+    this.update({
+      mode: 'team-craft',
+      page: 'library',
+      libraryTab,
       viewingMemberSessionId: undefined,
       showNewProjectModal: false,
       nativeHostActive: false,

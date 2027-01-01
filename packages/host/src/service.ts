@@ -12,7 +12,7 @@
  */
 
 import { exec } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { promisify } from 'node:util'
@@ -38,13 +38,20 @@ import {
   type ChangeNotification,
   type ChangeScope,
   type Delivery,
+  type DiscoveredSkill,
   type HealthSnapshot,
   type HumanGateMode,
+  type LibraryMcpAsset,
+  type LibrarySkillAsset,
+  type LibrarySnapshot,
   type LoadedRolePack,
   type MaterializationPreview,
   type McpJsonConfig,
+  type McpServerConfig,
+  type McpServerStatusEntry,
   type McpStatusSnapshot,
   type Member,
+  type MemberLibraryBindings,
   type MemberScope,
   type MemberState,
   type Message,
@@ -100,6 +107,7 @@ import {
 } from './queue-planner.js'
 import { resolveMcpSecrets, RolePackStore, type RolePackSaveInput } from './rolepack-store.js'
 import { McpRuntimeManager, parseNpxPackageInvocation } from './mcp-runtime-cache.js'
+import { LibraryStore, type LibraryMcpAssetSaveInput, type LibrarySkillAssetSaveInput } from './library-store.js'
 import {
   detectDefaultVerificationCommands,
   formatProjectSpecPromptSection,
@@ -343,6 +351,7 @@ export function extractMentions(body: string): string[] {
 export class TeamCraftEngine {
   readonly store: TeamCraftStoreRouter
   readonly rolePacks: RolePackStore
+  readonly library: LibraryStore
   readonly mcpRuntime: McpRuntimeManager
   readonly worktrees: WorktreeManager
   readonly bridgeServer: TeamBridgeServer
@@ -396,6 +405,7 @@ export class TeamCraftEngine {
 
     this.store = new TeamCraftStoreRouter(join(this.dataDir, 'registry.sqlite'))
     this.rolePacks = new RolePackStore(join(this.dataDir, 'roles'), options.bundledRolesDir)
+    this.library = new LibraryStore(join(this.dataDir, 'library'))
     this.mcpRuntime = new McpRuntimeManager({ cacheRootDir: join(this.dataDir, 'mcp-runtime') })
     this.worktrees = new WorktreeManager(join(this.dataDir, 'worktrees'))
     this.bridgeServer = new TeamBridgeServer({
@@ -1088,10 +1098,24 @@ export class TeamCraftEngine {
   }
 
   async prepareMcpCache(input: {
-    readonly mcpJsonText: string
+    readonly mcpJsonText?: string
     readonly serverName?: string
+    readonly libraryAssetId?: string
     readonly forceUpdate?: boolean
   }): Promise<McpStatusSnapshot> {
+    if (input.libraryAssetId) {
+      const resolved = await this.library.resolveMcpAssetForRuntime(input.libraryAssetId, this.resolveSecret)
+      if (!resolved) {
+        throw new TeamCraftError('library/not-found', `MCP asset "${input.libraryAssetId}" was not found`)
+      }
+      if (resolved.config.transport === 'stdio' && resolved.config.command) {
+        const parsed = parseNpxPackageInvocation(resolved.config.command, resolved.config.args)
+        if (parsed) {
+          await this.mcpRuntime.ensurePackageReady(parsed, { forceUpdate: input.forceUpdate === true })
+        }
+      }
+      return this.probeLibraryMcpStatus()
+    }
     const mcp = this.parseMcpConfigText(input.mcpJsonText)
     const entries = input.serverName
       ? (mcp.mcpServers[input.serverName] ? [[input.serverName, mcp.mcpServers[input.serverName]!] as const] : [])
@@ -1104,6 +1128,274 @@ export class TeamCraftEngine {
       await this.mcpRuntime.ensurePackageReady(parsed, { forceUpdate: input.forceUpdate === true })
     }
     return this.mcpRuntime.probeMcpStatus(mcp, this.resolveSecret)
+  }
+
+  private async probeLibraryMcpStatus(): Promise<McpStatusSnapshot> {
+    const assets = await this.library.listMcpAssets()
+    const syntheticMcp: Record<string, McpServerConfig> = {}
+    for (const asset of assets) {
+      syntheticMcp[asset.id] = asset.config
+    }
+    const baseStatus = await this.mcpRuntime.probeMcpStatus({ mcpServers: syntheticMcp }, this.resolveSecret)
+    const enriched: Record<string, McpServerStatusEntry> = { ...baseStatus.servers }
+    for (const asset of assets) {
+      if (asset.secretSlots && asset.secretSlots.length > 0) {
+        const auth = await this.library.isMcpAssetAuthReady(asset.id, this.resolveSecret)
+        const current = enriched[asset.id]
+        if (!auth.ready && current && current.state === 'ready') {
+          enriched[asset.id] = {
+            ...current,
+            state: 'needs-auth',
+            missingSecret: auth.missingSlot,
+          }
+        } else if (auth.ready && current && current.state === 'needs-auth') {
+          enriched[asset.id] = {
+            ...current,
+            state: 'ready',
+            missingSecret: undefined,
+          }
+        }
+      }
+    }
+    return { ...baseStatus, servers: enriched }
+  }
+
+  async listLibraryAssets(options?: { readonly includeStatus?: boolean }): Promise<{
+    readonly library: LibrarySnapshot
+    readonly mcpStatus?: McpStatusSnapshot
+  }> {
+    const library = await this.library.getSnapshot()
+    if (options?.includeStatus) {
+      const mcpStatus = await this.probeLibraryMcpStatus()
+      return { library, mcpStatus }
+    }
+    return { library }
+  }
+
+  private listActiveMembersReferencingAsset(kind: 'mcp' | 'skill', assetId: string): Array<{ readonly teamId: string; readonly member: Member }> {
+    const hits: Array<{ readonly teamId: string; readonly member: Member }> = []
+    for (const t of this.store.listTeams()) {
+      for (const m of this.store.listMembers(t.id)) {
+        if (m.state === 'archived') continue
+        const list = kind === 'mcp' ? m.libraryBindings?.mcpAssetIds : m.libraryBindings?.skillAssetIds
+        if (list?.includes(assetId)) {
+          hits.push({ teamId: t.id, member: m })
+        }
+      }
+    }
+    return hits
+  }
+
+  private async markReferencingMembersStale(kind: 'mcp' | 'skill', assetId: string): Promise<void> {
+    const hits = this.listActiveMembersReferencingAsset(kind, assetId)
+    if (!hits.length) return
+    const stamp = Date.now()
+    const touchedTeams = new Set<string>()
+    await this.enqueueWrite(() => {
+      for (const { teamId, member } of hits) {
+        this.store.commitOp({
+          teamId,
+          actor: 'system',
+          idempotencyKey: `library-${kind}-stale:${assetId}:${member.id}:${stamp}`,
+          opType: 'member/updated',
+          payload: { memberId: member.id, configStale: true },
+        })
+        touchedTeams.add(teamId)
+      }
+    })
+    for (const tid of touchedTeams) {
+      this.emitChange(tid, ['members'])
+    }
+  }
+
+  private async renameAssetInMemberBindings(kind: 'mcp' | 'skill', oldId: string, newId: string): Promise<void> {
+    if (oldId === newId) return
+    const stamp = Date.now()
+    const touchedTeams = new Set<string>()
+    await this.enqueueWrite(() => {
+      for (const t of this.store.listTeams()) {
+        for (const m of this.store.listMembers(t.id)) {
+          const b = m.libraryBindings
+          if (!b) continue
+          const list = kind === 'mcp' ? b.mcpAssetIds : b.skillAssetIds
+          if (!list.includes(oldId)) continue
+          const nextBindings: MemberLibraryBindings =
+            kind === 'mcp'
+              ? { ...b, mcpAssetIds: list.map(id => (id === oldId ? newId : id)) }
+              : { ...b, skillAssetIds: list.map(id => (id === oldId ? newId : id)) }
+          this.store.commitOp({
+            teamId: t.id,
+            actor: 'system',
+            idempotencyKey: `library-${kind}-rename:${oldId}:${newId}:${m.id}:${stamp}`,
+            opType: 'member/updated',
+            payload: { memberId: m.id, libraryBindings: nextBindings, configStale: true },
+          })
+          touchedTeams.add(t.id)
+        }
+      }
+    })
+    for (const tid of touchedTeams) {
+      this.emitChange(tid, ['members'])
+    }
+  }
+
+  async saveLibraryMcpAsset(input: LibraryMcpAssetSaveInput): Promise<LibraryMcpAsset> {
+    const saved = await this.library.saveMcpAsset(input)
+    if (input.sourceId && input.sourceId.trim().toLowerCase() !== saved.id) {
+      await this.renameAssetInMemberBindings('mcp', input.sourceId.trim().toLowerCase(), saved.id)
+    } else {
+      await this.markReferencingMembersStale('mcp', saved.id)
+    }
+    this.mcpRuntime.prewarmEnabledServers({ mcpServers: { [saved.serverKey]: saved.config } })
+    return saved
+  }
+
+  async deleteLibraryMcpAsset(assetId: string): Promise<void> {
+    const cleanId = assetId.trim().toLowerCase()
+    const refs = this.listActiveMembersReferencingAsset('mcp', cleanId)
+    if (refs.length > 0) {
+      const handles = [...new Set(refs.map(r => `@${r.member.handle}`))].join(', ')
+      throw new TeamCraftError('library/in-use', `MCP asset "${cleanId}" is still used by member(s): ${handles}`)
+    }
+    await this.library.deleteMcpAsset(cleanId)
+  }
+
+  async saveLibrarySkillAsset(input: LibrarySkillAssetSaveInput): Promise<LibrarySkillAsset> {
+    const saved = await this.library.saveSkillAsset(input)
+    if (input.sourceId && input.sourceId.trim() !== saved.id) {
+      await this.renameAssetInMemberBindings('skill', input.sourceId.trim(), saved.id)
+    } else {
+      await this.markReferencingMembersStale('skill', saved.id)
+    }
+    return saved
+  }
+
+  async readLibrarySkillFile(assetId: string, relativePath: string) {
+    return this.library.readSkillAssetFile(assetId, relativePath)
+  }
+
+  async deleteLibrarySkillAsset(assetId: string): Promise<void> {
+    const refs = this.listActiveMembersReferencingAsset('skill', assetId)
+    if (refs.length > 0) {
+      const handles = [...new Set(refs.map(r => `@${r.member.handle}`))].join(', ')
+      throw new TeamCraftError('library/in-use', `Skill asset "${assetId}" is still used by member(s): ${handles}`)
+    }
+    await this.library.deleteSkillAsset(assetId)
+  }
+
+  private normalizeMemberLibraryBindings(raw?: MemberLibraryBindings): MemberLibraryBindings | undefined {
+    if (!raw) return undefined
+    const mcpAssetIds = [...new Set((raw.mcpAssetIds ?? []).map(s => s.trim().toLowerCase()).filter(Boolean))]
+    const skillAssetIds = [...new Set((raw.skillAssetIds ?? []).map(s => s.trim()).filter(Boolean))]
+    const disabledRoleMcps = [...new Set((raw.disabledRoleMcps ?? []).map(s => s.trim()).filter(Boolean))]
+    if (!mcpAssetIds.length && !skillAssetIds.length && !disabledRoleMcps.length) return undefined
+    return {
+      mcpAssetIds,
+      skillAssetIds,
+      ...(disabledRoleMcps.length > 0 ? { disabledRoleMcps } : {}),
+    }
+  }
+
+  private async validateMemberLibraryBindings(bindings?: MemberLibraryBindings): Promise<void> {
+    if (!bindings?.mcpAssetIds.length) return
+    const mcpAssets = await this.library.listMcpAssets()
+    const byId = new Map(mcpAssets.map(a => [a.id, a]))
+    const seenServerKeys = new Map<string, string>()
+    for (const id of bindings.mcpAssetIds) {
+      const asset = byId.get(id)
+      if (!asset) continue
+      const existing = seenServerKeys.get(asset.serverKey)
+      if (existing) {
+        throw new TeamCraftError(
+          'member/mcp-server-key-conflict',
+          `Cannot bind both "${existing}" and "${asset.name}" because they share serverKey "${asset.serverKey}". Choose only one.`,
+        )
+      }
+      seenServerKeys.set(asset.serverKey, asset.name)
+    }
+  }
+
+  private async buildEffectiveRoleForMember(
+    baseRole: LoadedRolePack,
+    bindings?: MemberLibraryBindings,
+  ): Promise<{ readonly effectiveRole: LoadedRolePack; readonly effectiveConfigHash: string }> {
+    const normalized = this.normalizeMemberLibraryBindings(bindings)
+    if (!normalized) {
+      const resolvedBaseMcp = resolveMcpSecrets(baseRole.mcp, this.resolveSecret, baseRole.config.capabilities.mcp)
+      return {
+        effectiveRole: { ...baseRole, mcp: resolvedBaseMcp },
+        effectiveConfigHash: baseRole.packHash,
+      }
+    }
+
+    const disabledSet = new Set(normalized.disabledRoleMcps ?? [])
+    const enabledRoleMcps = baseRole.config.capabilities.mcp.filter(
+      name => name === RESERVED_MCP_TEAM_NAME || !disabledSet.has(name),
+    )
+    const resolvedBaseMcp = resolveMcpSecrets(baseRole.mcp, this.resolveSecret, enabledRoleMcps)
+    const mergedServers: Record<string, McpServerConfig> = { ...resolvedBaseMcp.mcpServers }
+    const mergedMcpCaps = new Set<string>(enabledRoleMcps)
+    const referencedHashes: string[] = []
+
+    for (const assetId of normalized.mcpAssetIds) {
+      const resolved = await this.library.resolveMcpAssetForRuntime(assetId, this.resolveSecret)
+      if (!resolved) continue
+      mergedServers[resolved.serverKey] = resolved.config
+      mergedMcpCaps.add(resolved.serverKey)
+      referencedHashes.push(`mcp:${assetId}:${resolved.asset.contentHash}`)
+    }
+
+    // Merge skills with strict priority: member library skills > role skills > workspace skills
+    const memberSkills: DiscoveredSkill[] = []
+    for (const skillId of normalized.skillAssetIds) {
+      const skill = await this.library.loadSkillAsset(skillId)
+      if (!skill) continue
+      referencedHashes.push(`skill:${skillId}:${skill.contentHash}`)
+      memberSkills.push({
+        name: skill.name,
+        description: skill.description,
+        skillDir: skill.skillDir,
+        skillFile: skill.skillFile,
+        source: 'member',
+        content: skill.content,
+        files: skill.files,
+      })
+    }
+
+    const skillByName = new Map<string, DiscoveredSkill>()
+    for (const s of baseRole.skills) {
+      if (s.source === 'workspace') skillByName.set(s.name.toLowerCase(), s)
+    }
+    for (const s of baseRole.skills) {
+      if (s.source === 'role') skillByName.set(s.name.toLowerCase(), s)
+    }
+    for (const s of memberSkills) {
+      skillByName.set(s.name.toLowerCase(), s)
+    }
+    const mergedSkills = [...skillByName.values()].sort((a, b) => a.name.localeCompare(b.name))
+
+    const hash = createHash('sha256')
+    hash.update(baseRole.packHash)
+    hash.update('\n')
+    hash.update(JSON.stringify(normalized))
+    hash.update('\n')
+    hash.update(referencedHashes.join('\n'))
+    const effectiveConfigHash = hash.digest('hex').slice(0, 16)
+
+    const effectiveRole: LoadedRolePack = {
+      ...baseRole,
+      packHash: effectiveConfigHash,
+      config: {
+        ...baseRole.config,
+        capabilities: {
+          ...baseRole.config.capabilities,
+          mcp: [...mergedMcpCaps],
+        },
+      },
+      mcp: { mcpServers: mergedServers },
+      skills: mergedSkills,
+    }
+    return { effectiveRole, effectiveConfigHash }
   }
 
   async readRoleSkillFile(
@@ -1208,6 +1500,7 @@ export class TeamCraftEngine {
     modelOverride?: string
     reasoningEffort?: string
     avatar?: string
+    libraryBindings?: MemberLibraryBindings
     requestId?: string
   }): Promise<Member> {
     const trimmedHandle = params.handle.trim().replace(/^@/, '')
@@ -1240,6 +1533,7 @@ export class TeamCraftEngine {
           modelOverride: params.modelOverride,
           reasoningEffort: params.reasoningEffort,
           avatar: params.avatar,
+          libraryBindings: params.libraryBindings,
           requestId: params.requestId ? `${params.requestId}:${t.id}` : undefined,
         })
         if (t.id === params.teamId) {
@@ -1271,6 +1565,7 @@ export class TeamCraftEngine {
     modelOverride?: string
     reasoningEffort?: string
     avatar?: string
+    libraryBindings?: MemberLibraryBindings
     requestId?: string
   }): Promise<Member> {
     const team = this.requireTeam(params.teamId)
@@ -1289,6 +1584,10 @@ export class TeamCraftEngine {
     if (!role.config.runtime.allowed.includes(runtime)) {
       throw new TeamCraftError('member/runtime-disallowed', `Role "${role.id}" does not allow runtime "${runtime}"`)
     }
+
+    const normalizedBindings = this.normalizeMemberLibraryBindings(params.libraryBindings)
+    await this.validateMemberLibraryBindings(normalizedBindings)
+    const { effectiveRole, effectiveConfigHash } = await this.buildEffectiveRoleForMember(role, normalizedBindings)
 
     const memberId = `member-${randomUUID()}`
     const dmThreadId = `thread-dm-${memberId}`
@@ -1313,7 +1612,8 @@ export class TeamCraftEngine {
           modelOverride: params.modelOverride,
           reasoningEffort: params.reasoningEffort?.trim() || undefined,
           avatar: params.avatar?.trim() || undefined,
-          configHash: role.packHash,
+          libraryBindings: normalizedBindings,
+          configHash: effectiveConfigHash,
         },
       })
       // Automatically create a dedicated member conversation named after the member's handle.
@@ -1363,6 +1663,9 @@ export class TeamCraftEngine {
     if (role.scope === 'global') {
       await this.rolePacks.snapshotGlobalRoleForProject(team.workspacePath, role.id).catch(() => undefined)
     }
+
+    // Background prewarm enabled `npx` MCP packages bound to this role + member library assets.
+    this.mcpRuntime.prewarmEnabledServers(effectiveRole.mcp, effectiveRole.config.capabilities.mcp)
 
     this.emitChange(team.id, ['members', 'threads'])
     return this.store.getMember(memberId)!
@@ -1484,6 +1787,7 @@ export class TeamCraftEngine {
     modelOverride?: string
     reasoningEffort?: string
     avatar?: string
+    libraryBindings?: MemberLibraryBindings | null
     requestId?: string
   }): Promise<Member> {
     const team = this.requireTeam(params.teamId)
@@ -1515,12 +1819,24 @@ export class TeamCraftEngine {
       params.reasoningEffort !== undefined ? params.reasoningEffort.trim() : undefined
     const nextAvatar =
       params.avatar !== undefined ? params.avatar.trim() : undefined
+    const bindingsSupplied = params.libraryBindings !== undefined
+    const nextBindings = bindingsSupplied
+      ? this.normalizeMemberLibraryBindings(params.libraryBindings ?? undefined)
+      : member.libraryBindings
+    if (bindingsSupplied) {
+      await this.validateMemberLibraryBindings(nextBindings)
+    }
+    const bindingsChanged =
+      bindingsSupplied && JSON.stringify(nextBindings ?? null) !== JSON.stringify(member.libraryBindings ?? null)
+    const { effectiveRole, effectiveConfigHash } = bindingsChanged
+      ? await this.buildEffectiveRoleForMember(role, nextBindings)
+      : { effectiveRole: undefined, effectiveConfigHash: undefined }
 
     const runtimeChanged = nextRuntime !== member.runtime
     const modelChanged = nextModelOverride !== undefined && nextModelOverride !== (member.modelOverride ?? '')
     const effortChanged =
       nextReasoningEffort !== undefined && nextReasoningEffort !== (member.reasoningEffort ?? '')
-    const sessionConfigChanged = runtimeChanged || modelChanged || effortChanged
+    const sessionConfigChanged = runtimeChanged || modelChanged || effortChanged || bindingsChanged
 
     if (sessionConfigChanged) {
       const oldSessionId = member.binding?.sessionId
@@ -1536,6 +1852,8 @@ export class TeamCraftEngine {
     if (nextModelOverride !== undefined) updatePayload.modelOverride = nextModelOverride
     if (nextReasoningEffort !== undefined) updatePayload.reasoningEffort = nextReasoningEffort
     if (nextAvatar !== undefined) updatePayload.avatar = nextAvatar
+    if (bindingsSupplied) updatePayload.libraryBindings = nextBindings ?? null
+    if (effectiveConfigHash !== undefined) updatePayload.configHash = effectiveConfigHash
 
     const stamp = Date.now()
     await this.enqueueWrite(() => {
@@ -1558,6 +1876,9 @@ export class TeamCraftEngine {
         })
       }
     })
+    if (effectiveRole) {
+      this.mcpRuntime.prewarmEnabledServers(effectiveRole.mcp, effectiveRole.config.capabilities.mcp)
+    }
     this.emitChange(team.id, ['members'])
     return this.store.getMember(member.id)!
   }
@@ -1636,6 +1957,7 @@ export class TeamCraftEngine {
       customWorktreeRoot: settings.worktreeRoot || undefined,
     })
 
+    const { effectiveConfigHash } = await this.buildEffectiveRoleForMember(role, member.libraryBindings)
     const stamp = Date.now()
     const shouldClearMismatchedBinding =
       member.binding !== undefined && member.binding.runtime !== member.runtime
@@ -1659,9 +1981,9 @@ export class TeamCraftEngine {
       this.store.commitOp({
         teamId,
         actor: 'human',
-        idempotencyKey: `rebuild-member:${memberId}:${role.packHash}:${stamp}`,
+        idempotencyKey: `rebuild-member:${memberId}:${effectiveConfigHash}:${stamp}`,
         opType: 'member/updated',
-        payload: { memberId, configHash: role.packHash },
+        payload: { memberId, configHash: effectiveConfigHash },
       })
       if (member.state === 'error' || member.state === 'archived' || member.state === 'paused') {
         this.store.commitOp({
@@ -5592,15 +5914,15 @@ export class TeamCraftEngine {
     const settings = this.store.getSettings(team.id)
     const workspaceIsGitRepo = await this.resolveWorkspaceIsGitRepo(team, settings)
     const allowedTbTools = isIsolatedWorktree ? [...TC_TOOL_NAMES] : [...TC_ALL_TOOL_NAMES]
+    const { effectiveRole } = await this.buildEffectiveRoleForMember(role, activeMember.libraryBindings)
     const promptDocs = await this.resolveTeamPromptDocuments(team, settings, workspaceIsGitRepo)
-    const stableInstructions = buildStableInstructions(role, activeMember, team, {
+    const stableInstructions = buildStableInstructions(effectiveRole, activeMember, team, {
       isGitRepo: workspaceIsGitRepo,
       ...(promptDocs.projectSpecSection ? { projectSpecSection: promptDocs.projectSpecSection } : {}),
       workflowSection: promptDocs.workflowSection,
     })
-    const resolvedMcp = resolveMcpSecrets(role.mcp, this.resolveSecret, role.config.capabilities.mcp)
-    const preparedMcp = await this.mcpRuntime.prepareRuntimeMcp(resolvedMcp)
-    const roleWithSecrets: LoadedRolePack = { ...role, mcp: preparedMcp }
+    const preparedMcp = await this.mcpRuntime.prepareRuntimeMcp(effectiveRole.mcp, { autoInstallOnMiss: true })
+    const roleWithSecrets: LoadedRolePack = { ...effectiveRole, mcp: preparedMcp }
 
     // Issue a Session-scoped Bearer token ONLY for external runtimes (Codex / Antigravity).
     let bridge: BridgeConnectionSpec | undefined

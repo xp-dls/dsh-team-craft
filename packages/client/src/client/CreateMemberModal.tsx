@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom'
 import type {
   LoadedRolePack,
   Member,
+  MemberLibraryBindings,
   MemberScope,
   RoleScope,
   RuntimeKind,
@@ -18,6 +19,7 @@ import {
 } from './MemberAvatar.js'
 import { ModelOverrideDropdown, ReasoningEffortSelect } from './ModelOverrideDropdown.js'
 import { RolePackDropdown } from './RolePackDropdown.js'
+import { MemberLibraryBindingsSection } from './pages/LibraryEditors.js'
 import type { TeamCraftClientApi } from './types.js'
 import styles from './styles.module.css'
 
@@ -54,6 +56,7 @@ export function CreateMemberModal({
   const [modelOverride, setModelOverride] = useState('')
   const [reasoningEffort, setReasoningEffort] = useState('')
   const [selectedModelInfo, setSelectedModelInfo] = useState<RuntimeModelInfo | undefined>(undefined)
+  const [libraryBindings, setLibraryBindings] = useState<MemberLibraryBindings>({ mcpAssetIds: [], skillAssetIds: [] })
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -68,6 +71,7 @@ export function CreateMemberModal({
     setModelOverride('')
     setReasoningEffort('')
     setSelectedModelInfo(undefined)
+    setLibraryBindings({ mcpAssetIds: [], skillAssetIds: [] })
     setError(null)
   }, [open, initialTeamId, teams])
 
@@ -174,6 +178,11 @@ export function CreateMemberModal({
         ...(modelOverride.trim() ? { modelOverride: modelOverride.trim() } : {}),
         ...(reasoningEffort.trim() ? { reasoningEffort: reasoningEffort.trim() } : {}),
         avatar,
+        ...(libraryBindings.mcpAssetIds.length > 0 ||
+        libraryBindings.skillAssetIds.length > 0 ||
+        (libraryBindings.disabledRoleMcps?.length ?? 0) > 0
+          ? { libraryBindings }
+          : {}),
       })
       await onCreated({ member, memberScope, teamId: effectiveTeamId })
       onClose()
@@ -351,6 +360,16 @@ export function CreateMemberModal({
               selectedModel={selectedModelInfo}
               value={reasoningEffort}
               onChange={setReasoningEffort}
+            />
+          </div>
+
+          <div style={{ marginTop: 10 }}>
+            <MemberLibraryBindingsSection
+              role={selectedRole}
+              api={api}
+              value={libraryBindings}
+              onChange={setLibraryBindings}
+              disabled={busy}
             />
           </div>
 

@@ -84,6 +84,51 @@ export interface McpStatusSnapshot {
   readonly servers: Readonly<Record<string, McpServerStatusEntry>>
 }
 
+export interface LibraryMcpSecretSlot {
+  readonly secretId: string
+  readonly target: 'header' | 'env'
+  readonly fieldName: string
+  readonly prefix?: string
+  readonly fallbackEnvVar?: string
+  readonly configured?: boolean
+  readonly maskedHint?: string
+}
+
+export interface LibraryMcpAsset {
+  readonly id: string
+  readonly name: string
+  readonly description?: string
+  readonly presetKey?: 'github' | 'chrome-devtools' | 'playwright'
+  readonly serverKey: string
+  readonly config: McpServerConfig
+  readonly secretSlots?: readonly LibraryMcpSecretSlot[]
+  readonly contentHash: string
+  readonly updatedAt: string
+}
+
+export interface LibrarySkillAsset {
+  readonly id: string
+  readonly name: string
+  readonly description: string
+  readonly skillDir: string
+  readonly skillFile: string
+  readonly content: string
+  readonly files: readonly SkillAssetMeta[]
+  readonly contentHash: string
+  readonly updatedAt: string
+}
+
+export interface LibrarySnapshot {
+  readonly mcpAssets: readonly LibraryMcpAsset[]
+  readonly skillAssets: readonly LibrarySkillAsset[]
+}
+
+export interface MemberLibraryBindings {
+  readonly mcpAssetIds: readonly string[]
+  readonly skillAssetIds: readonly string[]
+  readonly disabledRoleMcps?: readonly string[]
+}
+
 export interface RoleYamlConfig {
   readonly apiVersion: 'team-craft/v1'
   readonly kind: 'Role'
@@ -220,6 +265,7 @@ export interface Member {
   readonly reasoningEffort?: string
   /** Optional kawaii avatar icon preset id chosen when creating the member (e.g. `cat`, `shiba`, `bunny`). */
   readonly avatar?: string
+  readonly libraryBindings?: MemberLibraryBindings
   readonly configHash: string
   readonly configStale: boolean
   readonly binding?: RuntimeRef
