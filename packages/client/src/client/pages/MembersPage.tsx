@@ -29,6 +29,7 @@ import {
 } from '../MemberAvatar.js'
 import { buildMemberColorIndexMap } from '../member-colors.js'
 import { EditMemberModal } from '../EditMemberModal.js'
+import { accountFor } from './library-accounts.js'
 import { MemberLibraryBindingsSection } from './LibraryEditors.js'
 import { ModelOverrideDropdown, ReasoningEffortSelect } from '../ModelOverrideDropdown.js'
 import { Directory, Drawer, Icon, useDirectoryFilter } from '../Management.js'
@@ -520,6 +521,7 @@ export function MembersPage({ tabs, snapshot, api, onRefresh, onDrawerOpenChange
                   {(role?.config.capabilities.mcp ?? [])
                     .filter(m => m !== 'team' && Boolean(role?.mcp.mcpServers[m]))
                     .map(m => {
+                      if (librarySnapshot?.mcpAssets.some(a => a.serverKey === m && selected.libraryBindings?.mcpAssetIds.includes(a.id))) return null
                       const off = selected.libraryBindings?.disabledRoleMcps?.includes(m)
                       return (
                         <span key={`role-mcp:${m}`} className={ui.tag}>
@@ -529,14 +531,29 @@ export function MembersPage({ tabs, snapshot, api, onRefresh, onDrawerOpenChange
                     })}
                   {(selected.libraryBindings?.mcpAssetIds ?? []).map(assetId => {
                     const found = librarySnapshot?.mcpAssets.find(a => a.id === assetId)
+                    const account = found && accountFor(found, selected.libraryBindings)
                     return (
                       <span key={`lib-mcp:${assetId}`} className={ui.tag} data-default="true">
                         {found
-                          ? `MCP: ${found.name} (${found.serverKey}) · ${t('memberLibrarySourceLibrary')}`
+                          ? `MCP: ${found.name}${account?.login ? ` · ${account.name}` : ''} (${found.serverKey}) · ${t('memberLibrarySourceLibrary')}`
                           : t('memberLibraryMissingAsset', { id: assetId })}
                       </span>
                     )
                   })}
+                  {(role?.skills ?? [])
+                    .filter(s => s.source === 'role')
+                    .map(s => {
+                      const overridden = (selected.libraryBindings?.skillAssetIds ?? []).some(skillId => {
+                        const found = librarySnapshot?.skillAssets.find(a => a.id === skillId)
+                        return found ? found.name.toLowerCase() === s.name.toLowerCase() : skillId.toLowerCase() === s.name.toLowerCase()
+                      })
+                      if (overridden) return null
+                      return (
+                        <span key={`role-skill:${s.name}`} className={ui.tag}>
+                          Skill: {s.name} · {t('memberLibrarySourceRole')}
+                        </span>
+                      )
+                    })}
                   {(selected.libraryBindings?.skillAssetIds ?? []).map(skillId => {
                     const found = librarySnapshot?.skillAssets.find(s => s.id === skillId)
                     return (

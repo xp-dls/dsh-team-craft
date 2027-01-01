@@ -3808,6 +3808,78 @@ describe('TeamCraftApp Multi-Project Sidebar & Pages Web UI', () => {
     expect(drawer.getByRole('button', { name: 'Update cached Chrome DevTools MCP' })).toBeTruthy()
   })
 
+  it('switches a paused member to another account on the same service without copying credentials', async () => {
+    const base = buildFixtureSnapshot()
+    const bindings = { mcpAssetIds: ['repo'], mcpAccountIds: { repo: 'dev' }, skillAssetIds: [] }
+    const member = { ...base.members[0]!, state: 'paused' as const, libraryBindings: bindings }
+    const snap = { ...base, members: [member] }
+    const updateMember = vi.fn(async () => member)
+    const listLibraryAssets = async () => ({ library: {
+      mcpAssets: [{
+        id: 'repo', serverKey: 'repo', name: 'Repo', updatedAt: '', contentHash: '',
+        config: { transport: 'http' as const, url: 'https://example.org/mcp' },
+        secretSlots: ['dev', 'qa'].map(id => ({
+          accountId: id, accountName: id, accountLogin: id + '-user', secretId: 'mcp:' + id,
+          fieldName: 'Authorization', target: 'header' as const, configured: true,
+        })),
+      }], skillAssets: [],
+    } })
+    render(<TeamCraftApp api={makeMockApi(snap, { listLibraryAssets, updateMember })} initialTeamId="team-1" locale="zh-CN" />)
+    fireEvent.click(await screen.findByRole('button', { name: '成员对话操作 ' + member.handle }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: '编辑' }))
+    const drawer = within(await screen.findByRole('dialog', { name: '编辑团队成员' }))
+    fireEvent.click(drawer.getByRole('button', { name: '选择 MCP 服务' }))
+    const select = await drawer.findByLabelText('选择账号 · Repo')
+    expect(select).toHaveProperty('value', 'dev')
+    fireEvent.change(select, { target: { value: 'qa' } })
+    expect(updateMember).not.toHaveBeenCalled()
+    fireEvent.click(drawer.getByRole('button', { name: '保存修改' }))
+    await waitFor(() => expect(updateMember).toHaveBeenCalledWith(expect.objectContaining({
+      libraryBindings: { ...bindings, mcpAccountIds: { repo: 'qa' } },
+    })))
+    expect(bindings.mcpAccountIds.repo).toBe('dev')
+  })
+
+  it('creates a preset and edits multiple account credentials in page without rebinding members', async () => {
+    const snap = buildFixtureSnapshot()
+    type Save = NonNullable<TeamCraftClientApi['saveLibraryMcpAsset']>
+    const assets: Awaited<ReturnType<Save>>[] = []
+    const saveLibraryMcpAsset = vi.fn(async (req: Parameters<Save>[0]) => {
+      const saved = { id: req.id, name: req.name, serverKey: req.serverKey, presetKey: req.presetKey, config: req.config,
+        secretSlots: req.secretSlots?.map(s => ({ ...s, configured: true, maskedHint: '••••' })),
+        updatedAt: new Date().toISOString(), contentHash: 'test' }
+      assets[0] = saved
+      return saved
+    })
+    const listLibraryAssets = async () => ({ library: { mcpAssets: assets.slice(), skillAssets: [] } })
+    render(<TeamCraftApp api={makeMockApi(snap, { listLibraryAssets, saveLibraryMcpAsset })} initialTeamId="team-1" locale="en-US" />)
+    fireEvent.click(await screen.findByRole('button', { name: 'More' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Asset Library' }))
+    const add = await screen.findByRole('button', { name: 'Add GitHub MCP' })
+    await waitFor(() => expect(add).toHaveProperty('disabled', false))
+    fireEvent.click(add)
+    expect(screen.queryByRole('dialog')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Create connection' }))
+    expect(saveLibraryMcpAsset).not.toHaveBeenCalled()
+    function fill(label: string) {
+      fireEvent.change(screen.getByLabelText('Account name'), { target: { value: label } })
+      fireEvent.change(screen.getByLabelText(/Account ID/), { target: { value: label + '-user' } })
+      fireEvent.change(screen.getByLabelText('Access Token / API Key'), { target: { value: label + '-secret' } })
+    }
+    fill('work')
+    fireEvent.click(screen.getByRole('button', { name: 'Create connection' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Add account' }))
+    fill('review')
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }))
+    await waitFor(() => expect(saveLibraryMcpAsset).toHaveBeenCalledTimes(2))
+    const update = saveLibraryMcpAsset.mock.calls[1]![0]
+    expect(update.secretSlots?.map(a => a.accountName)).toEqual(['work', 'review'])
+    expect(update.secretSlots?.[0]?.accountId).toEqual(saveLibraryMcpAsset.mock.calls[0]![0].secretSlots?.[0]?.accountId)
+    expect(Object.values(update.secretValues!)).toEqual(['review-secret'])
+    expect(JSON.stringify(update.config)).not.toContain('secret')
+  })
+
   it('manages multi-account GitHub MCPs and Skill assets in Asset Library and enforces Option 1 serverKey mutual exclusion on members', async () => {
     const snap = buildFixtureSnapshot()
     const mcpAssets = [
@@ -3839,6 +3911,7 @@ describe('TeamCraftApp Multi-Project Sidebar & Pages Web UI', () => {
         config: { transport: 'http' as const, url: 'https://api.githubcopilot.com/mcp/' },
         secretSlots: [
           {
+            accountId: 'private', accountName: 'Personal', accountLogin: 'alice',
             secretId: 'mcp:github-personal:Authorization',
             target: 'header' as const,
             fieldName: 'Authorization',
@@ -3891,19 +3964,29 @@ describe('TeamCraftApp Multi-Project Sidebar & Pages Web UI', () => {
     render(<TeamCraftApp api={makeMockApi(snap, { listLibraryAssets, addMember })} initialTeamId="team-1" locale="en-US" />)
     fireEvent.click(await screen.findByRole('button', { name: 'More' }))
 
-    // 1. Open standalone Asset Library page (under More -> below Project Specs), verify separate MCP & Skills tabs + single Import folder button
+    // Service details are separate pages. Credentials and member references are read-only here.
     fireEvent.click(await screen.findByRole('button', { name: 'Asset Library' }))
+    fireEvent.click(await screen.findByRole('button', { name: /GitHub MCP \(Work\)/ }))
     expect(await screen.findByText(/ghp_••••9988/)).toBeTruthy()
-    // MCP tab shows only MCP assets, not Skill assets
+    expect(screen.getByText('Read only')).toBeTruthy()
+    expect(screen.queryByRole('dialog')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Back · Asset Library' }))
     expect(screen.queryByRole('button', { name: /workbuddy-pptx/ })).toBeNull()
-    // Switch to Skills tab
     fireEvent.click(screen.getByRole('button', { name: /^Skills \(1\)/ }))
-    expect(await screen.findByText('scripts/render.py')).toBeTruthy()
-    // Open New Skill Asset drawer and verify ONLY ONE "Import folder" button exists
-    fireEvent.click(screen.getByRole('button', { name: /\+ New Skill Asset/ }))
-    const skillDrawer = within(screen.getByRole('dialog'))
-    expect(skillDrawer.getAllByRole('button', { name: 'Import folder' })).toHaveLength(1)
-    fireEvent.click(skillDrawer.getAllByRole('button', { name: 'Cancel' })[0]!)
+    fireEvent.click(await screen.findByRole('button', { name: /workbuddy-pptx/ }))
+    expect(screen.getByLabelText('SKILL.md')).toHaveProperty('readOnly', true)
+    fireEvent.click(screen.getByRole('button', { name: 'Back · Asset Library' }))
+    fireEvent.click(screen.getByRole('button', { name: 'New Skill Asset' }))
+    expect(screen.queryByRole('dialog')).toBeNull()
+    const skillEditor = within(screen.getByRole('form', { name: 'Create Skill Asset' }))
+    expect(skillEditor.getAllByRole('button', { name: 'Import folder' })).toHaveLength(1)
+    fireEvent.click(skillEditor.getByRole('button', { name: 'New file' }))
+    expect(screen.queryByRole('dialog')).toBeNull()
+    fireEvent.change(skillEditor.getByLabelText('File name or relative path'), { target: { value: 'scripts/check.py' } })
+    fireEvent.click(skillEditor.getByRole('button', { name: 'Create and edit' }))
+    expect(await skillEditor.findByLabelText('scripts/check.py')).toBeTruthy()
+    fireEvent.click(skillEditor.getByRole('button', { name: 'Cancel' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Discard' }))
 
     // 2. Navigate to Roles & Members -> Members tab, open Add Member drawer, verify Option 1 mutual exclusion on serverKey "github"
     fireEvent.click(screen.getByRole('button', { name: 'Roles & Members' }))
@@ -3912,25 +3995,115 @@ describe('TeamCraftApp Multi-Project Sidebar & Pages Web UI', () => {
     fireEvent.click(await screen.findByRole('button', { name: /\+ Add Member/ }))
     const drawer = within(screen.getByRole('dialog'))
     fireEvent.change(drawer.getByLabelText(/Member handle/i), { target: { value: 'alice' } })
-    const workCheckbox = (await drawer.findByLabelText(/GitHub MCP \(Work\)/)) as HTMLInputElement
-    const personalCheckbox = drawer.getByLabelText(/GitHub MCP \(Personal\)/) as HTMLInputElement
-    const pptxCheckbox = drawer.getByLabelText(/workbuddy-pptx/) as HTMLInputElement
-
-    fireEvent.click(workCheckbox)
-    expect(workCheckbox.checked).toBe(true)
-    expect(personalCheckbox.checked).toBe(false)
-
-    // Selecting Personal (same serverKey "github") automatically replaces Work
-    fireEvent.click(personalCheckbox)
-    expect(personalCheckbox.checked).toBe(true)
-    expect(workCheckbox.checked).toBe(false)
-
-    fireEvent.click(pptxCheckbox)
+    fireEvent.click(drawer.getByRole('button', { name: 'Select MCP Servers' }))
+    const work = await drawer.findByLabelText(/Choose account · GitHub MCP \(Work\)/)
+    const personal = drawer.getByLabelText(/Choose account · GitHub MCP \(Personal\)/)
+    fireEvent.change(work, { target: { value: 'default' } })
+    expect(work).toHaveProperty('value', 'default')
+    fireEvent.change(personal, { target: { value: 'private' } })
+    expect(personal).toHaveProperty('value', 'private')
+    expect(work).toHaveProperty('value', '')
+    fireEvent.click(drawer.getByRole('button', { name: 'Select Skills' }))
+    fireEvent.click(drawer.getByRole('button', { name: 'Select workbuddy-pptx' }))
     fireEvent.click(drawer.getByRole('button', { name: 'Add Member' }))
     await waitFor(() => expect(addMember).toHaveBeenCalledTimes(1))
     expect(addMember.mock.calls[0]![0].libraryBindings).toEqual({
       mcpAssetIds: ['github-personal'],
+      mcpAccountIds: { 'github-personal': 'private' },
       skillAssetIds: ['workbuddy-pptx'],
     })
+  })
+
+  it('handles wrapped mcpServers JSON, http-to-stdio slot migration, multi-account creation, preset ID collision, and role skills in member detail', async () => {
+    const baseSnap = buildFixtureSnapshot()
+    const snap: TeamSnapshot = {
+      ...baseSnap,
+      roles: [
+        {
+          ...baseSnap.roles[0]!,
+          skills: [
+            {
+              name: 'role-checklist',
+              description: 'Built-in role skill',
+              skillDir: '/roles/senior-developer/skills/role-checklist',
+              skillFile: '/roles/senior-developer/skills/role-checklist/SKILL.md',
+              source: 'role',
+              content: '# Checklist',
+            },
+          ],
+        },
+        ...baseSnap.roles.slice(1),
+      ],
+    }
+    const existingCustomGithub = {
+      id: 'github',
+      name: 'Custom GitHub Mirror',
+      serverKey: 'gh-mirror',
+      config: { transport: 'http' as const, url: 'https://mirror.example.org/mcp' },
+      contentHash: 'custom11',
+      updatedAt: new Date().toISOString(),
+    }
+    const savedAssets: Array<import('@magic-agents/dsh-team-craft/shared').LibraryMcpAsset> = [existingCustomGithub]
+    const saveLibraryMcpAsset = vi.fn(async (input: Parameters<NonNullable<TeamCraftClientApi['saveLibraryMcpAsset']>>[0]) => {
+      const saved = {
+        ...input,
+        secretSlots: input.secretSlots?.map(slot => ({
+          ...slot,
+          configured: Boolean(input.secretValues?.[slot.secretId]),
+          maskedHint: input.secretValues?.[slot.secretId] ? '••••' : undefined,
+        })),
+        updatedAt: new Date().toISOString(),
+        contentHash: 'hash-' + input.id,
+      }
+      savedAssets.push(saved)
+      return saved
+    })
+    const listLibraryAssets = async () => ({ library: { mcpAssets: savedAssets.slice(), skillAssets: [] } })
+
+    render(<TeamCraftApp api={makeMockApi(snap, { listLibraryAssets, saveLibraryMcpAsset })} initialTeamId="team-1" locale="en-US" />)
+
+    // 1. Member detail renders role-owned skills even without libraryBindings
+    fireEvent.click(await screen.findByRole('button', { name: 'More' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Roles & Members' }))
+    fireEvent.click(screen.getByRole('button', { name: /^Members/ }))
+    expect(await screen.findByText(/Skill: role-checklist · Role/)).toBeTruthy()
+
+    // 2. Asset Library: GitHub preset avoids ID collision with existing custom "github" asset and allows adding 2 accounts during create
+    fireEvent.click(await screen.findByRole('button', { name: 'Asset Library' }))
+    const addGh = await screen.findByRole('button', { name: 'Add GitHub MCP' })
+    await waitFor(() => expect(addGh).toHaveProperty('disabled', false))
+    fireEvent.click(addGh)
+    expect((screen.getByLabelText('Asset ID') as HTMLInputElement).value).toBe('github-2')
+    fireEvent.change(screen.getByLabelText('Account name'), { target: { value: 'primary' } })
+    fireEvent.change(screen.getByLabelText(/Account ID/), { target: { value: 'alice' } })
+    fireEvent.change(screen.getByLabelText('Access Token / API Key'), { target: { value: 'ghp_one' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Add account' }))
+    fireEvent.change(screen.getByLabelText('Account name'), { target: { value: 'secondary' } })
+    fireEvent.change(screen.getByLabelText(/Account ID/), { target: { value: 'bob' } })
+    fireEvent.change(screen.getByLabelText('Access Token / API Key'), { target: { value: 'ghp_two' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Create connection' }))
+    await waitFor(() => expect(saveLibraryMcpAsset).toHaveBeenCalledTimes(1))
+    expect(saveLibraryMcpAsset.mock.calls[0]![0].id).toBe('github-2')
+    expect(saveLibraryMcpAsset.mock.calls[0]![0].secretSlots?.map(s => s.accountName)).toEqual(['primary', 'secondary'])
+
+    // 3. Custom MCP: enable auth first (HTTP defaults), then paste wrapped mcpServers stdio JSON with mismatched key -> parses & migrates slot to env/API_KEY/empty prefix
+    fireEvent.click(await screen.findByRole('button', { name: 'Back · Asset Library' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Add Custom MCP' }))
+    fireEvent.change(screen.getByLabelText('Display Name'), { target: { value: 'Local CLI MCP' } })
+    fireEvent.change(screen.getByLabelText('Asset ID'), { target: { value: 'local-cli' } })
+    fireEvent.click(screen.getByLabelText('Use account credentials'))
+    fireEvent.change(screen.getByLabelText('mcp.json'), {
+      target: {
+        value: JSON.stringify({ mcpServers: { 'other-key': { command: 'npx', args: ['-y', 'demo-mcp'] } } }),
+      },
+    })
+    fireEvent.change(screen.getByLabelText('Account name'), { target: { value: 'default' } })
+    fireEvent.change(screen.getByLabelText(/Account ID/), { target: { value: 'cli-user' } })
+    fireEvent.change(screen.getByLabelText('Access Token / API Key'), { target: { value: 'cli_secret' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Create connection' }))
+    await waitFor(() => expect(saveLibraryMcpAsset).toHaveBeenCalledTimes(2))
+    const customCall = saveLibraryMcpAsset.mock.calls[1]![0]
+    expect(customCall.config).toEqual({ transport: 'stdio', command: 'npx', args: ['-y', 'demo-mcp'] })
+    expect(customCall.secretSlots?.[0]).toMatchObject({ target: 'env', fieldName: 'API_KEY', prefix: '' })
   })
 })

@@ -1104,7 +1104,8 @@ export class TeamCraftEngine {
     readonly forceUpdate?: boolean
   }): Promise<McpStatusSnapshot> {
     if (input.libraryAssetId) {
-      const resolved = await this.library.resolveMcpAssetForRuntime(input.libraryAssetId, this.resolveSecret)
+      // Prewarming only needs the command line. Never select a member account for it.
+      const resolved = (await this.library.listMcpAssets()).find(a => a.id === input.libraryAssetId)
       if (!resolved) {
         throw new TeamCraftError('library/not-found', `MCP asset "${input.libraryAssetId}" was not found`)
       }
@@ -1130,8 +1131,8 @@ export class TeamCraftEngine {
     return this.mcpRuntime.probeMcpStatus(mcp, this.resolveSecret)
   }
 
-  private async probeLibraryMcpStatus(): Promise<McpStatusSnapshot> {
-    const assets = await this.library.listMcpAssets()
+  private async probeLibraryMcpStatus(snapshot?: LibrarySnapshot): Promise<McpStatusSnapshot> {
+    const assets = snapshot?.mcpAssets ?? await this.library.listMcpAssets()
     const syntheticMcp: Record<string, McpServerConfig> = {}
     for (const asset of assets) {
       syntheticMcp[asset.id] = asset.config
@@ -1140,7 +1141,7 @@ export class TeamCraftEngine {
     const enriched: Record<string, McpServerStatusEntry> = { ...baseStatus.servers }
     for (const asset of assets) {
       if (asset.secretSlots && asset.secretSlots.length > 0) {
-        const auth = await this.library.isMcpAssetAuthReady(asset.id, this.resolveSecret)
+        const auth = await this.library.isMcpAssetAuthReady(asset, this.resolveSecret)
         const current = enriched[asset.id]
         if (!auth.ready && current && current.state === 'ready') {
           enriched[asset.id] = {
@@ -1164,9 +1165,15 @@ export class TeamCraftEngine {
     readonly library: LibrarySnapshot
     readonly mcpStatus?: McpStatusSnapshot
   }> {
-    const library = await this.library.getSnapshot()
+    const snapshot = await this.library.getSnapshot()
+    const library = {
+      ...snapshot,
+      mcpAssets: snapshot.mcpAssets.map(asset => ({
+        ...asset, unavailableAccountIds: [...this.library.unavailableAccounts(asset, this.resolveSecret).keys()],
+      })),
+    }
     if (options?.includeStatus) {
-      const mcpStatus = await this.probeLibraryMcpStatus()
+      const mcpStatus = await this.probeLibraryMcpStatus(library)
       return { library, mcpStatus }
     }
     return { library }
@@ -1221,7 +1228,13 @@ export class TeamCraftEngine {
           if (!list.includes(oldId)) continue
           const nextBindings: MemberLibraryBindings =
             kind === 'mcp'
-              ? { ...b, mcpAssetIds: list.map(id => (id === oldId ? newId : id)) }
+              ? {
+                  ...b,
+                  mcpAssetIds: list.map(id => (id === oldId ? newId : id)),
+                  ...(b.mcpAccountIds ? { mcpAccountIds: Object.fromEntries(
+                    Object.entries(b.mcpAccountIds).map(([id, account]) => [id === oldId ? newId : id, account]),
+                  ) } : {}),
+                }
               : { ...b, skillAssetIds: list.map(id => (id === oldId ? newId : id)) }
           this.store.commitOp({
             teamId: t.id,
@@ -1240,6 +1253,23 @@ export class TeamCraftEngine {
   }
 
   async saveLibraryMcpAsset(input: LibraryMcpAssetSaveInput): Promise<LibraryMcpAsset> {
+    const source = (input.sourceId ?? input.id).trim().toLowerCase()
+    const refs = this.listActiveMembersReferencingAsset('mcp', source)
+    if (refs.length) {
+      const assets = await this.library.listMcpAssets()
+      const previous = assets.find(a => a.id === source)
+      for (const { member } of refs) {
+        const bindings = member.libraryBindings!
+        const account = bindings.mcpAccountIds?.[source] ?? 'default'
+        const kept = input.secretSlots?.some(slot => (slot.accountId ?? 'default') === account)
+        if ((previous?.secretSlots?.length && !kept) || (!previous?.secretSlots?.length && input.secretSlots?.length)) {
+          throw new TeamCraftError('library/account-in-use', `Cannot change the account bound to @${member.handle}`)
+        }
+        if (assets.some(a => a.id !== source && a.serverKey === input.serverKey.trim() && bindings.mcpAssetIds.includes(a.id))) {
+          throw new TeamCraftError('member/mcp-server-key-conflict', `Duplicate MCP server key for @${member.handle}`)
+        }
+      }
+    }
     const saved = await this.library.saveMcpAsset(input)
     if (input.sourceId && input.sourceId.trim().toLowerCase() !== saved.id) {
       await this.renameAssetInMemberBindings('mcp', input.sourceId.trim().toLowerCase(), saved.id)
@@ -1247,7 +1277,10 @@ export class TeamCraftEngine {
       await this.markReferencingMembersStale('mcp', saved.id)
     }
     this.mcpRuntime.prewarmEnabledServers({ mcpServers: { [saved.serverKey]: saved.config } })
-    return saved
+    return {
+      ...saved,
+      unavailableAccountIds: [...this.library.unavailableAccounts(saved, this.resolveSecret).keys()],
+    }
   }
 
   async deleteLibraryMcpAsset(assetId: string): Promise<void> {
@@ -1289,8 +1322,12 @@ export class TeamCraftEngine {
     const skillAssetIds = [...new Set((raw.skillAssetIds ?? []).map(s => s.trim()).filter(Boolean))]
     const disabledRoleMcps = [...new Set((raw.disabledRoleMcps ?? []).map(s => s.trim()).filter(Boolean))]
     if (!mcpAssetIds.length && !skillAssetIds.length && !disabledRoleMcps.length) return undefined
+    const accounts = Object.entries(raw.mcpAccountIds ?? {})
+      .map(([id, account]) => [id.trim().toLowerCase(), typeof account === 'string' ? account.trim() : ''] as const)
+      .filter(([id, account]) => mcpAssetIds.includes(id) && Boolean(account))
     return {
       mcpAssetIds,
+      ...(accounts.length ? { mcpAccountIds: Object.fromEntries(accounts) } : {}),
       skillAssetIds,
       ...(disabledRoleMcps.length > 0 ? { disabledRoleMcps } : {}),
     }
@@ -1304,6 +1341,11 @@ export class TeamCraftEngine {
     for (const id of bindings.mcpAssetIds) {
       const asset = byId.get(id)
       if (!asset) continue
+      const account = bindings.mcpAccountIds?.[id]
+      if ((account || asset.secretSlots?.length) &&
+          !asset.secretSlots?.some(slot => (slot.accountId ?? 'default') === (account ?? 'default'))) {
+        throw new TeamCraftError('library/account-required', `Select a valid account for "${asset.name}"`)
+      }
       const existing = seenServerKeys.get(asset.serverKey)
       if (existing) {
         throw new TeamCraftError(
@@ -1318,6 +1360,7 @@ export class TeamCraftEngine {
   private async buildEffectiveRoleForMember(
     baseRole: LoadedRolePack,
     bindings?: MemberLibraryBindings,
+    options?: { readonly requireCredentials?: boolean },
   ): Promise<{ readonly effectiveRole: LoadedRolePack; readonly effectiveConfigHash: string }> {
     const normalized = this.normalizeMemberLibraryBindings(bindings)
     if (!normalized) {
@@ -1338,7 +1381,12 @@ export class TeamCraftEngine {
     const referencedHashes: string[] = []
 
     for (const assetId of normalized.mcpAssetIds) {
-      const resolved = await this.library.resolveMcpAssetForRuntime(assetId, this.resolveSecret)
+      const resolved = await this.library.resolveMcpAssetForRuntime(
+        assetId,
+        this.resolveSecret,
+        normalized.mcpAccountIds?.[assetId],
+        options,
+      )
       if (!resolved) continue
       mergedServers[resolved.serverKey] = resolved.config
       mergedMcpCaps.add(resolved.serverKey)
@@ -1587,7 +1635,9 @@ export class TeamCraftEngine {
 
     const normalizedBindings = this.normalizeMemberLibraryBindings(params.libraryBindings)
     await this.validateMemberLibraryBindings(normalizedBindings)
-    const { effectiveRole, effectiveConfigHash } = await this.buildEffectiveRoleForMember(role, normalizedBindings)
+    const { effectiveRole, effectiveConfigHash } = await this.buildEffectiveRoleForMember(role, normalizedBindings, {
+      requireCredentials: false,
+    })
 
     const memberId = `member-${randomUUID()}`
     const dmThreadId = `thread-dm-${memberId}`
@@ -1829,7 +1879,7 @@ export class TeamCraftEngine {
     const bindingsChanged =
       bindingsSupplied && JSON.stringify(nextBindings ?? null) !== JSON.stringify(member.libraryBindings ?? null)
     const { effectiveRole, effectiveConfigHash } = bindingsChanged
-      ? await this.buildEffectiveRoleForMember(role, nextBindings)
+      ? await this.buildEffectiveRoleForMember(role, nextBindings, { requireCredentials: false })
       : { effectiveRole: undefined, effectiveConfigHash: undefined }
 
     const runtimeChanged = nextRuntime !== member.runtime
@@ -1957,7 +2007,9 @@ export class TeamCraftEngine {
       customWorktreeRoot: settings.worktreeRoot || undefined,
     })
 
-    const { effectiveConfigHash } = await this.buildEffectiveRoleForMember(role, member.libraryBindings)
+    const { effectiveConfigHash } = await this.buildEffectiveRoleForMember(role, member.libraryBindings, {
+      requireCredentials: false,
+    })
     const stamp = Date.now()
     const shouldClearMismatchedBinding =
       member.binding !== undefined && member.binding.runtime !== member.runtime

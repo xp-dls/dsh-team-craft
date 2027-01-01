@@ -60,7 +60,8 @@ export function SkillMenu({ label, trigger, children, alignEnd }: {
   )
 }
 
-export function SkillDialog({ title, submit, danger, busy, onCancel, onSubmit, children, className }: {
+export function SkillDialog({ title, submit, danger, busy, onCancel, onSubmit, children, className, inline }: {
+  inline?: boolean
   className?: string
   title: string
   submit: string
@@ -72,33 +73,44 @@ export function SkillDialog({ title, submit, danger, busy, onCancel, onSubmit, c
 }) {
   const { t } = useI18n()
   const ref = useRef<HTMLDialogElement>(null)
+  const form = useRef<HTMLDivElement>(null)
   useEffect(() => {
+    if (inline) {
+      form.current?.querySelector<HTMLElement>('input, select, button')?.focus()
+      return
+    }
     const node = ref.current!
     if (node.showModal) node.showModal()
     else node.setAttribute('open', '')
     const field = node.querySelector<HTMLElement>('input:not([type=checkbox]), select, textarea') ?? node.querySelector('button')
     field?.focus()
     return () => node.close?.()
-  }, [])
+  }, [inline])
+  const keyDown: React.KeyboardEventHandler = e => {
+    e.stopPropagation()
+    if (e.nativeEvent.isComposing || busy) return
+    if (e.key === 'Escape') { e.preventDefault(); onCancel() }
+    if (e.key === 'Enter' && (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement)) {
+      e.preventDefault()
+      if (e.target instanceof HTMLInputElement && e.target.type === 'text') onSubmit()
+    }
+  }
+  const content = <>
+    <h3>{title}</h3>
+    {children}
+    <div className={css.actions}>
+      <button type="button" disabled={busy} onClick={onCancel}>{t('cancel')}</button>
+      <button type="button" disabled={busy} className={css.submit} data-danger={danger}
+        onClick={onSubmit}>{busy ? t('mgLoading') : submit}</button>
+    </div>
+  </>
+  if (inline) return <div ref={form} role="group" aria-label={title} className={className} onKeyDown={keyDown}>
+    {content}
+  </div>
   return (
     <dialog ref={ref} className={[css.dialog, className].filter(Boolean).join(' ')} aria-label={title}
-      onCancel={e => { e.preventDefault(); if (!busy) onCancel() }}
-      onKeyDown={e => {
-        e.stopPropagation()
-        if (e.nativeEvent.isComposing || busy) return
-        if (e.key === 'Escape') { e.preventDefault(); onCancel() }
-        if (e.key === 'Enter' && (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement)) {
-          e.preventDefault()
-          if (e.target instanceof HTMLInputElement && e.target.type === 'text') onSubmit()
-        }
-      }}>
-      <h3>{title}</h3>
-      {children}
-      <div className={css.actions}>
-        <button type="button" disabled={busy} onClick={onCancel}>{t('cancel')}</button>
-        <button type="button" disabled={busy} className={css.submit} data-danger={danger}
-          onClick={onSubmit}>{busy ? t('mgLoading') : submit}</button>
-      </div>
+      onCancel={e => { e.preventDefault(); if (!busy) onCancel() }} onKeyDown={keyDown}>
+      {content}
     </dialog>
   )
 }
@@ -110,7 +122,7 @@ type WorkspaceProps = {
   skillName: string
   modified: Set<string>
   onSelect: (path: string) => void
-  onDelete: () => void
+  onDelete?: () => void
   children: React.ReactNode
 }
 
@@ -186,7 +198,7 @@ export function SkillWorkspace({ paths, folders, active, skillName, modified, on
             onClick={() => setTreeMode('open')}><Icon name="panel" />{t('skillFilesHeading')}</button>}
           <Icon name="file" />
           <span className={css.path} title={`skills/${skillName}/${active}`}>{active}</span>
-          {active === ENTRY ? <span className={css.required}>{t('skillRequired')}</span> :
+          {active === ENTRY ? <span className={css.required}>{t('skillRequired')}</span> : onDelete &&
             <button type="button" aria-label={t('skillDeleteFileAria', { path: active })}
               className={css.danger} title={t('skillDeleteFileBtn')} onClick={onDelete}><Icon name="trash" /></button>}
         </div>
@@ -200,7 +212,7 @@ export function SkillText({ path, text, modified, onChange }: {
   path: string
   text: string
   modified: boolean
-  onChange: (text: string) => void
+  onChange?: (text: string) => void
 }) {
   const { t } = useI18n()
   const lines = useRef<HTMLDivElement>(null)
@@ -219,7 +231,7 @@ export function SkillText({ path, text, modified, onChange }: {
       </div>
       <textarea aria-label={path} autoFocus={modified && !text} value={text} spellCheck={false} wrap="off"
         onScroll={e => { if (lines.current) lines.current.scrollTop = e.currentTarget.scrollTop }}
-        onChange={e => onChange(e.target.value)} />
+        readOnly={!onChange} onChange={e => onChange?.(e.target.value)} />
     </div>
     <div className={css.info}>
       <span>{languages[ext] ?? t('skillText')}</span>

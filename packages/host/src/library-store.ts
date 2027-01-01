@@ -1,9 +1,9 @@
 /**
  * Host-global Asset Library Store (`~/.dsh/team-craft/library/`):
- * - Global reusable MCP assets (`mcp-assets.json`), supporting multiple named account instances
- *   (e.g. `github-work`, `github-personal` both exposing `serverKey: "github"`).
- * - Host-local encrypted/isolated secrets vault (`secrets.json`, POSIX 0600, NEVER written to
- *   project workspaces and NEVER returned in plaintext over RPC — only masked hints).
+ * - Global reusable MCP assets (`mcp-assets.json`) with named accounts per service.
+ * - Host-local encrypted secrets vault (`secrets.json`, OS-native AES-256-GCM envelope encryption via
+ *   Windows DPAPI / macOS Keychain / Linux libsecret, NEVER written to project workspaces and NEVER
+ *   returned in plaintext over RPC — only masked hints).
  * - Global reusable multi-file Skill assets (`skills/<id>/`), with the same strict path traversal,
  *   size, and file-count safeguards as RolePack skills.
  */
@@ -12,6 +12,7 @@ import { createHash } from 'node:crypto'
 import { chmod, cp, mkdir, readdir, readFile, rename, rm, rmdir, stat, writeFile } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import YAML from 'yaml'
+import { SecretVault, type SecretVaultOptions } from './secret-vault.js'
 import {
   assertInsideRoot,
   isSkillAssetTextPath,
@@ -71,11 +72,6 @@ interface StoredMcpAssetRecord {
 interface StoredMcpAssetsFile {
   readonly version: 1
   readonly assets: readonly StoredMcpAssetRecord[]
-}
-
-interface StoredSecretsFile {
-  readonly version: 1
-  readonly secrets: Readonly<Record<string, string>>
 }
 
 const ASSET_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/
@@ -215,33 +211,22 @@ export class LibraryStore {
   readonly mcpAssetsFile: string
   readonly secretsFile: string
   readonly skillsRootDir: string
+  readonly vault: SecretVault
 
-  constructor(libraryRootDir: string) {
+  constructor(libraryRootDir: string, vaultOptions?: SecretVaultOptions) {
     this.libraryRootDir = resolve(libraryRootDir)
     this.mcpAssetsFile = join(this.libraryRootDir, 'mcp-assets.json')
     this.secretsFile = join(this.libraryRootDir, 'secrets.json')
     this.skillsRootDir = join(this.libraryRootDir, 'skills')
+    this.vault = new SecretVault(this.secretsFile, vaultOptions)
   }
 
   private async readSecretsMap(): Promise<Record<string, string>> {
-    if (!(await existsFile(this.secretsFile))) return {}
-    try {
-      const raw = JSON.parse(await readFile(this.secretsFile, 'utf8')) as Partial<StoredSecretsFile>
-      if (raw?.secrets && typeof raw.secrets === 'object' && !Array.isArray(raw.secrets)) {
-        const out: Record<string, string> = {}
-        for (const [k, v] of Object.entries(raw.secrets)) {
-          if (typeof v === 'string' && v.length > 0) out[k] = v
-        }
-        return out
-      }
-    } catch {
-      // treat corrupted vault as empty rather than crashing host startup
-    }
-    return {}
+    return this.vault.read()
   }
 
   private async writeSecretsMap(secrets: Record<string, string>): Promise<void> {
-    await writeAtomicJson(this.secretsFile, { version: 1, secrets } satisfies StoredSecretsFile, true)
+    await this.vault.write(secrets)
   }
 
   private async readStoredMcpAssets(): Promise<StoredMcpAssetRecord[]> {
@@ -313,11 +298,17 @@ export class LibraryStore {
   async resolveMcpAssetForRuntime(
     assetId: string,
     resolveEnvSecret: (key: string) => string | undefined,
+    accountId?: string,
+    options?: { readonly requireCredentials?: boolean },
   ): Promise<{ readonly asset: LibraryMcpAsset; readonly serverKey: string; readonly config: McpServerConfig } | null> {
     const [records, secrets] = await Promise.all([this.readStoredMcpAssets(), this.readSecretsMap()])
     const record = records.find(r => r.id === assetId)
     if (!record) return null
-    const asset = this.hydrateMcpAsset(record, secrets)
+    const slots = (record.secretSlots ?? []).filter(slot => (slot.accountId ?? 'default') === (accountId ?? 'default'))
+    if (!slots.length && (accountId || record.secretSlots?.length)) {
+      throw new TeamCraftError('library/account-required', `Select a valid account for "${assetId}"`)
+    }
+    const asset = this.hydrateMcpAsset({ ...record, secretSlots: slots }, secrets)
 
     const env: Record<string, string> = {}
     if (record.config.env) {
@@ -329,6 +320,7 @@ export class LibraryStore {
     const headers: Record<string, string> = {}
     if (record.config.headers) {
       for (const [k, v] of Object.entries(record.config.headers)) {
+        if (slots.some(s => s.target === 'header' && s.fieldName.toLowerCase() === k.toLowerCase())) continue
         const replaced = v.replace(/\$\{secret:([^}]+)\}/g, (_m, key: string) => resolveEnvSecret(key) ?? '')
         if (!v.includes('${secret:') || replaced.trim() !== '' && replaced.trim() !== 'Bearer') {
           headers[k] = replaced
@@ -336,10 +328,13 @@ export class LibraryStore {
       }
     }
 
-    for (const slot of record.secretSlots ?? []) {
+    for (const slot of slots) {
       const vaultValue = secrets[slot.secretId]?.trim()
       const envFallback = slot.fallbackEnvVar ? resolveEnvSecret(slot.fallbackEnvVar)?.trim() : undefined
       const effectiveSecret = vaultValue || envFallback
+      if (options?.requireCredentials !== false && slot.accountId && !effectiveSecret) {
+        throw new TeamCraftError('library/account-unavailable', `Credential unavailable for "${assetId}" (${slot.accountName})`)
+      }
       const formatted = effectiveSecret ? `${slot.prefix ?? ''}${effectiveSecret}` : undefined
       if (slot.target === 'header') {
         if (formatted) headers[slot.fieldName] = formatted
@@ -359,22 +354,33 @@ export class LibraryStore {
     return { asset, serverKey: record.serverKey, config: resolvedConfig }
   }
 
-  /** Check whether a library MCP asset has its required secret slots satisfied (vault OR fallback env). */
-  async isMcpAssetAuthReady(
-    assetId: string,
-    resolveEnvSecret: (key: string) => string | undefined,
-  ): Promise<{ readonly ready: boolean; readonly missingSlot?: string }> {
-    const [records, secrets] = await Promise.all([this.readStoredMcpAssets(), this.readSecretsMap()])
-    const record = records.find(r => r.id === assetId)
-    if (!record) return { ready: false, missingSlot: assetId }
-    for (const slot of record.secretSlots ?? []) {
-      const hasVault = Boolean(secrets[slot.secretId]?.trim())
-      const hasEnv = Boolean(slot.fallbackEnvVar && resolveEnvSecret(slot.fallbackEnvVar)?.trim())
-      if (!hasVault && !hasEnv) {
-        return { ready: false, missingSlot: slot.fallbackEnvVar ?? slot.fieldName }
+  /** All fields of the selected account must be available, not those of unrelated accounts. */
+  unavailableAccounts(asset: LibraryMcpAsset, resolveEnvSecret: (key: string) => string | undefined) {
+    const missing = new Map<string, string>()
+    for (const slot of asset.secretSlots ?? []) {
+      if (!slot.configured && !(slot.fallbackEnvVar && resolveEnvSecret(slot.fallbackEnvVar)?.trim())) {
+        missing.set(slot.accountId ?? 'default', slot.fallbackEnvVar ?? slot.fieldName)
       }
     }
-    return { ready: true }
+    return missing
+  }
+
+  async isMcpAssetAuthReady(
+    target: string | LibraryMcpAsset,
+    resolveEnvSecret: (key: string) => string | undefined,
+    accountId?: string,
+  ): Promise<{ readonly ready: boolean; readonly missingSlot?: string }> {
+    const asset = typeof target === 'string' ? (await this.listMcpAssets()).find(a => a.id === target) : target
+    if (!asset) return { ready: false, missingSlot: String(target) }
+    const missing = this.unavailableAccounts(asset, resolveEnvSecret)
+    const slots = asset.secretSlots ?? []
+    if (accountId && !slots.some(slot => (slot.accountId ?? 'default') === accountId)) {
+      return { ready: false, missingSlot: accountId }
+    }
+    if (!slots.length || (accountId ? !missing.has(accountId) : slots.some(slot => !missing.has(slot.accountId ?? 'default')))) {
+      return { ready: true }
+    }
+    return { ready: false, missingSlot: accountId ? missing.get(accountId) : missing.values().next().value }
   }
 
   async saveMcpAsset(input: LibraryMcpAssetSaveInput): Promise<LibraryMcpAsset> {
@@ -397,9 +403,20 @@ export class LibraryStore {
       throw new TeamCraftError('library/invalid-mcp-config', `Invalid MCP config: ${issue?.message ?? 'schema mismatch'}`)
     }
     const validatedConfig = parsedConfig.data.mcpServers[cleanServerKey]!
+    for (const fields of [validatedConfig.headers, validatedConfig.env]) {
+      for (const [key, value] of Object.entries(fields ?? {})) {
+        if (/(?:^|[-_])(?:authorization|token|api[-_]?key|secret|password|cookie)$/i.test(key) &&
+            value.trim() && !/^(?:[\w-]+ +)?\$\{secret:[^}]+\}$/.test(value.trim())) {
+          throw new TeamCraftError('library/inline-credential', 'Use a connected account for credentials')
+        }
+      }
+    }
 
     const records = await this.readStoredMcpAssets()
     const sourceId = input.sourceId?.trim().toLowerCase()
+    if (input.mode === 'create' && sourceId && sourceId !== cleanId) {
+      throw new TeamCraftError('library/invalid-id', 'A new asset cannot replace another asset')
+    }
     const existingIdx = records.findIndex(r => r.id === (sourceId ?? cleanId))
     if (input.mode === 'create' && records.some(r => r.id === cleanId)) {
       throw new TeamCraftError('library/already-exists', `MCP asset "${cleanId}" already exists`)
@@ -415,28 +432,77 @@ export class LibraryStore {
     const oldSlots = existingIdx >= 0 ? (records[existingIdx]!.secretSlots ?? []) : []
     const nextSlots = (input.secretSlots ?? []).map(slot => ({
       secretId: slot.secretId.trim(),
+      ...(slot.accountId !== undefined ? {
+        accountId: slot.accountId.trim(),
+        accountName: slot.accountName?.trim(),
+        accountLogin: slot.accountLogin?.trim(),
+      } : {}),
       target: slot.target,
       fieldName: slot.fieldName.trim(),
       ...(slot.prefix !== undefined ? { prefix: slot.prefix } : {}),
       ...(slot.fallbackEnvVar?.trim() ? { fallbackEnvVar: slot.fallbackEnvVar.trim() } : {}),
     }))
 
-    // Remove secrets belonging to dropped slots
-    const keptSecretIds = new Set(nextSlots.map(s => s.secretId))
+    // Vault keys are unique to one asset and cannot be reused to read another account.
+    const keptSecretIds = new Set<string>()
+    const otherSecrets = new Set(records.flatMap((r, i) => i === existingIdx ? [] : (r.secretSlots ?? []).map(s => s.secretId)))
+    const accounts = new Map<string, { name?: string; login?: string }>()
+    for (const slot of nextSlots) {
+      const id = slot.secretId
+      const old = oldSlots.find(s => s.secretId === id)
+      if (!id || ['__proto__', 'constructor', 'prototype'].includes(id) || keptSecretIds.has(id) ||
+          otherSecrets.has(id) || (!old && Object.hasOwn(secrets, id)) ||
+          (old && (old.accountId ?? 'default') !== (slot.accountId ?? 'default'))) {
+        throw new TeamCraftError('library/invalid-secret', 'Invalid or duplicate credential reference')
+      }
+      keptSecretIds.add(id)
+      if (slot.accountId !== undefined) {
+        if (!ASSET_ID_RE.test(slot.accountId) || !slot.accountName || !slot.accountLogin ||
+            !SAFE_SERVER_KEY_RE.test(slot.fieldName) || slot.target !== (validatedConfig.transport === 'stdio' ? 'env' : 'header') ||
+            (slot.fallbackEnvVar && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(slot.fallbackEnvVar))) {
+          throw new TeamCraftError('library/invalid-account', 'Invalid account name, login or credential field')
+        }
+        const prior = accounts.get(slot.accountId)
+        if ((prior && (prior.name !== slot.accountName || prior.login !== slot.accountLogin)) ||
+            (!prior && [...accounts.values()].some(a => a.name === slot.accountName))) {
+          throw new TeamCraftError('library/duplicate-account', 'Use a unique account name')
+        }
+        accounts.set(slot.accountId, { name: slot.accountName, login: slot.accountLogin })
+      }
+    }
+    if (accounts.size && nextSlots.some(slot => !slot.accountId)) {
+      throw new TeamCraftError('library/invalid-account', 'Cannot mix named and anonymous slots')
+    }
+    let secretsMutated = false
     for (const old of oldSlots) {
-      if (!keptSecretIds.has(old.secretId)) {
+      if (!keptSecretIds.has(old.secretId) && Object.hasOwn(secrets, old.secretId)) {
         delete secrets[old.secretId]
+        secretsMutated = true
       }
     }
 
     // Apply secret value updates (only when explicitly supplied)
     if (input.secretValues) {
       for (const [secretId, rawVal] of Object.entries(input.secretValues)) {
+        if (!keptSecretIds.has(secretId)) throw new TeamCraftError('library/invalid-secret', 'Unknown credential reference')
         if (rawVal === null || rawVal.trim() === '') {
-          delete secrets[secretId]
+          if (Object.hasOwn(secrets, secretId)) {
+            delete secrets[secretId]
+            secretsMutated = true
+          }
         } else {
           secrets[secretId] = rawVal.trim()
+          secretsMutated = true
         }
+      }
+    }
+
+    if (input.presetKey === 'github' && !nextSlots.length) {
+      throw new TeamCraftError('library/account-required', 'GitHub requires an account')
+    }
+    for (const slot of nextSlots) {
+      if (slot.accountId && !secrets[slot.secretId] && !slot.fallbackEnvVar) {
+        throw new TeamCraftError('library/account-required', 'Provide a token or host environment variable for each account')
       }
     }
 
@@ -457,7 +523,9 @@ export class LibraryStore {
         ? records.map((r, i) => (i === existingIdx ? nextRecord : r))
         : [...records, nextRecord]
 
-    await this.writeSecretsMap(secrets)
+    if (secretsMutated) {
+      await this.writeSecretsMap(secrets)
+    }
     await writeAtomicJson(this.mcpAssetsFile, { version: 1, assets: nextRecords } satisfies StoredMcpAssetsFile)
     return this.hydrateMcpAsset(nextRecord, secrets)
   }
@@ -470,11 +538,19 @@ export class LibraryStore {
       throw new TeamCraftError('library/not-found', `MCP asset "${assetId}" was not found`)
     }
     const nextRecords = records.filter(r => r.id !== cleanId)
-    const secrets = await this.readSecretsMap()
-    for (const slot of target.secretSlots ?? []) {
-      delete secrets[slot.secretId]
+    if (target.secretSlots?.length) {
+      const secrets = await this.readSecretsMap()
+      let mutated = false
+      for (const slot of target.secretSlots) {
+        if (Object.hasOwn(secrets, slot.secretId)) {
+          delete secrets[slot.secretId]
+          mutated = true
+        }
+      }
+      if (mutated) {
+        await this.writeSecretsMap(secrets)
+      }
     }
-    await this.writeSecretsMap(secrets)
     await writeAtomicJson(this.mcpAssetsFile, { version: 1, assets: nextRecords } satisfies StoredMcpAssetsFile)
   }
 

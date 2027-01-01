@@ -314,12 +314,21 @@ export function buildClaudeMcpConfig(
       }
     } else if (cfg.url) {
       const headers = { ...cfg.headers }
-      // Claude expands environment variables in MCP headers. Avoid persisting
-      // the resolved GitHub token in the session's mcp-config.json.
-      if (authEnv && cfg.url === 'https://api.githubcopilot.com/mcp/' && headers.Authorization) {
-        const key = 'TC_MCP_AUTH_' + Object.keys(authEnv).length
-        authEnv[key] = headers.Authorization
-        headers.Authorization = '${' + key + '}'
+      // Claude expands ${ENV_VAR} placeholders in HTTP MCP headers. Move sensitive
+      // headers into the child process env so resolved tokens are never written
+      // in plaintext to the session's mcp-config.json.
+      if (authEnv) {
+        for (const [headerName, headerValue] of Object.entries(headers)) {
+          if (
+            headerValue &&
+            /(?:^|[-_])(?:authorization|token|api[-_]?key|secret|password|cookie)$/i.test(headerName) &&
+            !/^\$\{[A-Za-z_][A-Za-z0-9_]*\}$/.test(headerValue.trim())
+          ) {
+            const key = 'TC_MCP_AUTH_' + Object.keys(authEnv).length
+            authEnv[key] = headerValue
+            headers[headerName] = '${' + key + '}'
+          }
+        }
       }
       mcpServers[name] = {
         type: 'http',

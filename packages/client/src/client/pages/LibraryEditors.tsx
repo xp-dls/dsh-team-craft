@@ -1,20 +1,18 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import type {
   LibraryMcpAsset,
-  LibraryMcpSecretSlot,
   LibrarySkillAsset,
   LibrarySnapshot,
   LoadedRolePack,
-  McpServerConfig,
   McpStatusSnapshot,
   MemberLibraryBindings,
 } from '@magic-agents/dsh-team-craft/shared'
 import type { TeamCraftClientApi } from '../types.js'
 import { useI18n } from '../i18n.js'
-import { Drawer, Icon } from '../Management.js'
+import { accountFor, accountsFor } from './library-accounts.js'
+import { Icon } from '../Management.js'
 import { McpLogo, presets } from './McpPresets.js'
 import {
-  formatBytes,
   importSkillDirectoryFiles,
   SkillAssetsEditor,
   toRolePackSkillSaveItem,
@@ -22,8 +20,6 @@ import {
 } from './RoleSkillFiles.js'
 import ui from '../management.module.css'
 import libCss from './library.module.css'
-
-const ASSET_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/
 
 function uniqueAssetId(base: string, existingIds: readonly string[]): string {
   const used = new Set(existingIds.map(id => id.toLowerCase()))
@@ -33,383 +29,23 @@ function uniqueAssetId(base: string, existingIds: readonly string[]): string {
   return `${base}-${i}`
 }
 
-interface LibraryMcpDrawerProps {
-  readonly asset?: LibraryMcpAsset
-  readonly existingIds: readonly string[]
-  readonly api: TeamCraftClientApi
-  readonly onClose: () => void
-  readonly onSaved: (asset: LibraryMcpAsset) => void
-}
-
-export function LibraryMcpDrawer({ asset, existingIds, api, onClose, onSaved }: LibraryMcpDrawerProps) {
-  const { t } = useI18n()
-  const isEdit = Boolean(asset)
-  const initialSlot = asset?.secretSlots?.[0]
-
-  const [id, setId] = useState(asset?.id ?? '')
-  const [name, setName] = useState(asset?.name ?? '')
-  const [description, setDescription] = useState(asset?.description ?? '')
-  const [presetKey, setPresetKey] = useState<'github' | 'chrome-devtools' | 'playwright' | undefined>(asset?.presetKey)
-  const [serverKey, setServerKey] = useState(asset?.serverKey ?? '')
-  const [transport, setTransport] = useState<McpServerConfig['transport']>(asset?.config.transport ?? 'http')
-  const [command, setCommand] = useState(asset?.config.command ?? '')
-  const [argsText, setArgsText] = useState(JSON.stringify(asset?.config.args ?? []))
-  const [url, setUrl] = useState(asset?.config.url ?? '')
-  const [extraJson, setExtraJson] = useState(() => {
-    if (!asset) return '{}'
-    const raw = asset.config.transport === 'stdio' ? (asset.config.env ?? {}) : (asset.config.headers ?? {})
-    return JSON.stringify(raw, null, 2)
-  })
-
-  // Host-local secret slot (stored in ~/.dsh/team-craft/library/secrets.json, never in project dir)
-  const [useSecretSlot, setUseSecretSlot] = useState(Boolean(initialSlot))
-  const [secretFieldName, setSecretFieldName] = useState(initialSlot?.fieldName ?? 'Authorization')
-  const [secretPrefix, setSecretPrefix] = useState(initialSlot?.prefix ?? 'Bearer ')
-  const [secretFallbackEnv, setSecretFallbackEnv] = useState(initialSlot?.fallbackEnvVar ?? '')
-  const [secretInput, setSecretInput] = useState('')
-  const [clearSecret, setClearSecret] = useState(false)
-
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
-
-  function applyPreset(key: 'github' | 'chrome-devtools' | 'playwright') {
-    const preset = presets.find(p => p.key === key)
-    if (!preset) return
-    const nextId = uniqueAssetId(key, existingIds)
-    const suffix = nextId === key ? '' : ` (${nextId.slice(key.length + 1)})`
-    setId(nextId)
-    setName(`${preset.name}${suffix}`)
-    setDescription(t(preset.description))
-    setPresetKey(key)
-    setServerKey(key)
-    setError('')
-    if (preset.key === 'github') {
-      setTransport('http')
-      setUrl(preset.config.url)
-      setCommand('')
-      setArgsText('[]')
-      setExtraJson('{}')
-      setUseSecretSlot(true)
-      setSecretFieldName('Authorization')
-      setSecretPrefix('Bearer ')
-      setSecretFallbackEnv('GITHUB_MCP_TOKEN')
-      setSecretInput('')
-      setClearSecret(false)
-    } else {
-      setTransport('stdio')
-      setCommand(preset.config.command)
-      setArgsText(JSON.stringify(preset.config.args))
-      setUrl('')
-      setExtraJson('{}')
-      setUseSecretSlot(false)
-      setSecretInput('')
-      setClearSecret(false)
-    }
-  }
-
-  async function handleSubmit(e: React.FormEvent) {
-    e.preventDefault()
-    if (busy || !api.saveLibraryMcpAsset) return
-    const cleanId = id.trim().toLowerCase()
-    const cleanName = name.trim()
-    const cleanServerKey = (serverKey.trim() || cleanId)
-    if (!ASSET_ID_RE.test(cleanId)) return setError(t('libAssetIdHint'))
-    if (!cleanName) return setError(t('roleRequired'))
-    if (cleanServerKey === 'team') return setError(t('mgServerProblem'))
-
-    let config: McpServerConfig
-    try {
-      if (transport === 'stdio') {
-        const cleanCmd = command.trim()
-        if (!cleanCmd) return setError('command · ' + t('mcpNeedCommand'))
-        const parsedArgs = JSON.parse(argsText.trim() || '[]')
-        if (!Array.isArray(parsedArgs) || !parsedArgs.every(x => typeof x === 'string')) {
-          return setError('args · ' + t('mgServerInvalid'))
-        }
-        const parsedEnv = JSON.parse(extraJson.trim() || '{}')
-        if (!parsedEnv || Array.isArray(parsedEnv) || typeof parsedEnv !== 'object') {
-          return setError('env · ' + t('mgServerInvalid'))
-        }
-        config = {
-          transport: 'stdio',
-          command: cleanCmd,
-          args: parsedArgs,
-          ...(Object.keys(parsedEnv).length > 0 ? { env: parsedEnv as Record<string, string> } : {}),
-        }
-      } else {
-        const cleanUrl = url.trim()
-        if (!cleanUrl) return setError('url · ' + t('mcpNeedUrl'))
-        const parsedHeaders = JSON.parse(extraJson.trim() || '{}')
-        if (!parsedHeaders || Array.isArray(parsedHeaders) || typeof parsedHeaders !== 'object') {
-          return setError('headers · ' + t('mgServerInvalid'))
-        }
-        config = {
-          transport,
-          url: cleanUrl,
-          ...(Object.keys(parsedHeaders).length > 0 ? { headers: parsedHeaders as Record<string, string> } : {}),
-        }
-      }
-    } catch {
-      return setError(t('mcpSyntax'))
-    }
-
-    const secretId = initialSlot?.secretId ?? `mcp:${cleanId}:${secretFieldName.trim() || 'Authorization'}`
-    const secretSlots: Omit<LibraryMcpSecretSlot, 'configured' | 'maskedHint'>[] = useSecretSlot
-      ? [
-          {
-            secretId,
-            target: transport === 'stdio' ? 'env' : 'header',
-            fieldName: secretFieldName.trim() || (transport === 'stdio' ? 'API_KEY' : 'Authorization'),
-            ...(transport !== 'stdio' && secretPrefix ? { prefix: secretPrefix } : {}),
-            ...(secretFallbackEnv.trim() ? { fallbackEnvVar: secretFallbackEnv.trim() } : {}),
-          },
-        ]
-      : []
-
-    const secretValues: Record<string, string | null> = {}
-    if (useSecretSlot) {
-      if (clearSecret) secretValues[secretId] = null
-      else if (secretInput.trim()) secretValues[secretId] = secretInput.trim()
-    }
-
-    setBusy(true)
-    setError('')
-    try {
-      const saved = await api.saveLibraryMcpAsset({
-        id: cleanId,
-        sourceId: asset?.id,
-        name: cleanName,
-        description: description.trim() || undefined,
-        presetKey,
-        serverKey: cleanServerKey,
-        config,
-        secretSlots,
-        secretValues: Object.keys(secretValues).length > 0 ? secretValues : undefined,
-        mode: isEdit ? 'edit' : 'create',
-      })
-      onSaved(saved)
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  const title = isEdit ? t('libEditMcpHeading', { name: asset!.name }) : t('libCreateMcpHeading')
-  return (
-    <Drawer title={title} busy={busy} onClose={onClose}>
-      <form noValidate aria-label={title} onSubmit={e => void handleSubmit(e)} className={ui.editor}>
-        <fieldset className={ui.fieldset} disabled={busy}>
-          <div className={ui.fields}>
-            {!isEdit && (
-              <div>
-                <p className={ui.sub} style={{ marginBottom: 8 }}>{t('libPresetQuickTitle')}</p>
-                <div className={libCss.presetStrip}>
-                  {presets.map(p => (
-                    <button
-                      key={p.key}
-                      type="button"
-                      className={libCss.presetBtn}
-                      onClick={() => applyPreset(p.key)}
-                    >
-                      <McpLogo preset={p} />
-                      <span>
-                        <strong>{p.name}</strong>
-                        <small>{t(p.description)}</small>
-                      </span>
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            <div className={ui.pair}>
-              <label>
-                {t('libAssetIdLabel')}
-                <input
-                  value={id}
-                  maxLength={64}
-                  placeholder="github-work"
-                  onChange={e => {
-                    const next = e.target.value
-                    setId(next)
-                    if (!isEdit && (!serverKey || serverKey === id)) setServerKey(next.trim().toLowerCase())
-                  }}
-                />
-              </label>
-              <label>
-                {t('libAssetNameLabel')}
-                <input
-                  value={name}
-                  maxLength={120}
-                  placeholder="GitHub MCP (Work)"
-                  onChange={e => setName(e.target.value)}
-                />
-              </label>
-            </div>
-            <p className={ui.sub}>{t('libAssetIdHint')}</p>
-
-            <div className={ui.pair}>
-              <label>
-                {t('libServerKeyLabel')}
-                <input
-                  value={serverKey}
-                  maxLength={64}
-                  placeholder="github"
-                  onChange={e => setServerKey(e.target.value)}
-                />
-              </label>
-              <label>
-                {t('mgTransport')}
-                <select
-                  value={transport}
-                  onChange={e => {
-                    const next = e.target.value as McpServerConfig['transport']
-                    setTransport(next)
-                    setExtraJson('{}')
-                  }}
-                >
-                  <option value="http">http</option>
-                  <option value="streamable-http">streamable-http</option>
-                  <option value="stdio">stdio</option>
-                </select>
-              </label>
-            </div>
-            <p className={ui.sub}>{t('libServerKeyHint')}</p>
-
-            {transport === 'stdio' ? (
-              <>
-                <label>
-                  {t('mgCommand')}
-                  <input value={command} placeholder="npx" onChange={e => setCommand(e.target.value)} />
-                </label>
-                <label>
-                  args · JSON
-                  <input
-                    value={argsText}
-                    placeholder='["-y", "chrome-devtools-mcp@latest", "--isolated"]'
-                    onChange={e => setArgsText(e.target.value)}
-                  />
-                </label>
-              </>
-            ) : (
-              <label>
-                URL
-                <input
-                  value={url}
-                  placeholder="https://api.githubcopilot.com/mcp/"
-                  onChange={e => setUrl(e.target.value)}
-                />
-              </label>
-            )}
-
-            <label>
-              {t('roleDescription')}
-              <input value={description} maxLength={240} onChange={e => setDescription(e.target.value)} />
-            </label>
-
-            <div className={libCss.vaultBox}>
-              <label className={ui.check}>
-                <input
-                  type="checkbox"
-                  checked={useSecretSlot}
-                  onChange={e => setUseSecretSlot(e.target.checked)}
-                />
-                <h4>{t('libSecretSectionTitle')}</h4>
-              </label>
-              {useSecretSlot && (
-                <>
-                  <label>
-                    {t('libSecretTokenLabel')}
-                    <input
-                      type="password"
-                      autoComplete="new-password"
-                      value={secretInput}
-                      disabled={clearSecret}
-                      placeholder={
-                        initialSlot?.configured
-                          ? t('libSecretPlaceholderSaved', { hint: initialSlot.maskedHint ?? '••••' })
-                          : t('libSecretPlaceholderNew')
-                      }
-                      onChange={e => setSecretInput(e.target.value)}
-                    />
-                  </label>
-                  {initialSlot?.configured && (
-                    <label className={ui.check}>
-                      <input
-                        type="checkbox"
-                        checked={clearSecret}
-                        onChange={e => {
-                          setClearSecret(e.target.checked)
-                          if (e.target.checked) setSecretInput('')
-                        }}
-                      />
-                      {t('libSecretClearLabel')}
-                    </label>
-                  )}
-                  <div className={ui.pair}>
-                    <label>
-                      {transport === 'stdio' ? 'Env Var Name' : 'Header Name'}
-                      <input
-                        value={secretFieldName}
-                        placeholder={transport === 'stdio' ? 'GITHUB_TOKEN' : 'Authorization'}
-                        onChange={e => setSecretFieldName(e.target.value)}
-                      />
-                    </label>
-                    <label>
-                      {t('libSecretFallbackEnvLabel')}
-                      <input
-                        value={secretFallbackEnv}
-                        placeholder="GITHUB_MCP_TOKEN"
-                        onChange={e => setSecretFallbackEnv(e.target.value)}
-                      />
-                    </label>
-                  </div>
-                  <p className={ui.sub}>{t('libSecretVaultNote')}</p>
-                </>
-              )}
-            </div>
-
-            <details className={ui.advanced}>
-              <summary>{t('mgServerMore')}</summary>
-              <div className={ui.advancedBody}>
-                <label>
-                  {transport === 'stdio' ? 'env · JSON' : 'headers · JSON'}
-                  <textarea
-                    rows={3}
-                    spellCheck={false}
-                    value={extraJson}
-                    onChange={e => setExtraJson(e.target.value)}
-                  />
-                </label>
-              </div>
-            </details>
-          </div>
-        </fieldset>
-        {error && <div role="alert" className={ui.error}>{error}</div>}
-        <div className={ui.footer}>
-          <button type="button" disabled={busy} onClick={onClose}>{t('cancel')}</button>
-          <button type="submit" className={ui.primary} disabled={busy || !id.trim() || !name.trim()}>
-            {t(isEdit ? 'rolesUpdateBtn' : 'libCreateSubmitBtn')}
-          </button>
-        </div>
-      </form>
-    </Drawer>
-  )
-}
-
-interface LibrarySkillDrawerProps {
+interface LibrarySkillEditorProps {
   readonly asset?: LibrarySkillAsset
   readonly existingIds: readonly string[]
   readonly api: TeamCraftClientApi
   readonly onClose: () => void
+  readonly onDirty: () => void
   readonly onSaved: (asset: LibrarySkillAsset) => void
 }
 
-export function LibrarySkillDrawer({ asset, existingIds, api, onClose, onSaved }: LibrarySkillDrawerProps) {
+export function LibrarySkillEditor({ asset, existingIds, api, onClose, onSaved, onDirty }: LibrarySkillEditorProps) {
   const { t } = useI18n()
   const isEdit = Boolean(asset)
   const importInputRef = useRef<HTMLInputElement | null>(null)
+  const template = (dir: string) => [
+    '---', 'name: ' + dir, 'description: Reusable team skill', '---', '', '# Steps', '1. Describe reusable instructions here.', '',
+  ].join('\n')
+  const initialName = uniqueAssetId('shared-skill', existingIds)
   const [skill, setSkill] = useState<EditableSkill>(() =>
     asset
       ? {
@@ -425,8 +61,8 @@ export function LibrarySkillDrawer({ asset, existingIds, api, onClose, onSaved }
           deletedPaths: [],
         }
       : {
-          name: uniqueAssetId('shared-skill', existingIds),
-          content: '---\nname: shared-skill\ndescription: Reusable team skill\n---\n\n# Steps\n1. Describe reusable instructions here.\n',
+          name: initialName,
+          content: template(initialName),
           assets: [],
           deletedPaths: [],
         },
@@ -473,10 +109,11 @@ export function LibrarySkillDrawer({ asset, existingIds, api, onClose, onSaved }
 
   const title = isEdit ? t('libEditSkillHeading', { id: asset!.id }) : t('libCreateSkillHeading')
   return (
-    <Drawer title={title} busy={busy} onClose={onClose}>
-      <form noValidate aria-label={title} onSubmit={e => void handleSave(e)} className={ui.editor}>
+    <>
+      <form onChange={onDirty} noValidate aria-label={title} onSubmit={e => void handleSave(e)} className={ui.editor}>
         <fieldset className={ui.fieldset} disabled={busy}>
           <div className={`${ui.fields} ${ui.skillsTab}`}>
+            <h2>{title}</h2>
             {!isEdit && (
               <div className={ui.between}>
                 <label style={{ flex: 1 }}>
@@ -484,13 +121,17 @@ export function LibrarySkillDrawer({ asset, existingIds, api, onClose, onSaved }
                   <input
                     value={skill.name}
                     placeholder="workbuddy-pptx"
-                    onChange={e => setSkill(prev => ({ ...prev, name: e.target.value }))}
+                    onChange={e => {
+                      const name = e.target.value
+                      setSkill(prev => ({ ...prev, name, content: prev.content === template(prev.name) ? template(name) : prev.content }))
+                    }}
                   />
                 </label>
                 <button
                   type="button"
                   className={ui.accent}
                   style={{ alignSelf: 'flex-end' }}
+                  disabled={pendingOp}
                   onClick={() => importInputRef.current?.click()}
                 >
                   <Icon name="import" />
@@ -523,6 +164,7 @@ export function LibrarySkillDrawer({ asset, existingIds, api, onClose, onSaved }
               index={0}
               startAdding={false}
               singleSkillMode={true}
+              inlineActionClass={libCss.fileAction}
               inherit={true}
               onInherit={() => undefined}
               onSelect={() => undefined}
@@ -532,7 +174,11 @@ export function LibrarySkillDrawer({ asset, existingIds, api, onClose, onSaved }
               onError={setError}
               onPendingChange={setPendingOp}
               onChange={next => {
-                if (next[0]) setSkill(next[0])
+                const updated = next[0]
+                if (!updated) return
+                setSkill(!asset && updated.name !== skill.name && updated.content === template(skill.name)
+                  ? { ...updated, content: template(updated.name) } : updated)
+                onDirty()
               }}
             />
           </div>
@@ -540,12 +186,12 @@ export function LibrarySkillDrawer({ asset, existingIds, api, onClose, onSaved }
         {error && <div role="alert" className={ui.error}>{error}</div>}
         <div className={ui.footer}>
           <button type="button" disabled={busy} onClick={onClose}>{t('cancel')}</button>
-          <button type="submit" className={ui.primary} disabled={busy || !skill.name.trim()}>
+          <button type="submit" className={libCss.primary} disabled={busy || !skill.name.trim()}>
             {t(isEdit ? 'rolesUpdateBtn' : 'libCreateSubmitBtn')}
           </button>
         </div>
       </form>
-    </Drawer>
+    </>
   )
 }
 
@@ -565,6 +211,9 @@ export function MemberLibraryBindingsSection({
   disabled = false,
 }: MemberLibraryBindingsSectionProps): React.ReactElement | null {
   const { t } = useI18n()
+  const [expanded, setExpanded] = useState<'mcp' | 'skills'>()
+  const [query, setQuery] = useState('')
+  const [loadError, setLoadError] = useState('')
   const [library, setLibrary] = useState<LibrarySnapshot | null>(null)
   const [mcpStatus, setMcpStatus] = useState<McpStatusSnapshot | undefined>(undefined)
 
@@ -579,7 +228,7 @@ export function MemberLibraryBindingsSection({
           setMcpStatus(res.mcpStatus)
         }
       })
-      .catch(() => undefined)
+      .catch(err => { if (!stale) setLoadError(String(err)) })
     return () => {
       stale = true
     }
@@ -597,33 +246,29 @@ export function MemberLibraryBindingsSection({
     [role],
   )
 
-  if (!api.listLibraryAssets && roleExternalMcps.length === 0) return null
-
+  if (!api.listLibraryAssets && !roleExternalMcps.length && !roleSkills.length) return null
   const mcpAssets = library?.mcpAssets ?? []
   const skillAssets = library?.skillAssets ?? []
   const selectedMcpSet = new Set(value.mcpAssetIds)
   const selectedSkillSet = new Set(value.skillAssetIds)
   const disabledRoleSet = new Set(value.disabledRoleMcps ?? [])
 
-  const toggleMcpAsset = (asset: LibraryMcpAsset) => {
-    if (selectedMcpSet.has(asset.id)) {
-      onChange({
-        ...value,
-        mcpAssetIds: value.mcpAssetIds.filter(id => id !== asset.id),
-      })
-      return
-    }
-    // Option 1: assets sharing the same `serverKey` are mutually exclusive per member.
-    const nextIds = value.mcpAssetIds.filter(id => {
-      const existing = mcpAssets.find(a => a.id === id)
-      return !existing || existing.serverKey !== asset.serverKey
-    })
+  const updateMcp = (ids: string[], account?: [string, string], restoreKey?: string) => {
+    const entries = Object.entries(value.mcpAccountIds ?? {}).filter(([id]) => ids.includes(id))
+    if (account) entries.push(account)
+    const next = { ...value, mcpAssetIds: ids }
+    const enabled = value.disabledRoleMcps?.filter(key => key !== restoreKey)
     onChange({
-      ...value,
-      mcpAssetIds: [...nextIds, asset.id],
+      ...next,
+      mcpAccountIds: entries.length ? Object.fromEntries(entries) : undefined,
+      disabledRoleMcps: enabled?.length ? enabled : undefined,
     })
   }
-
+  const remove = (id: string) => updateMcp(value.mcpAssetIds.filter(x => x !== id))
+  const attach = (item: LibraryMcpAsset, account?: string) => {
+    const ids = value.mcpAssetIds.filter(id => mcpAssets.find(a => a.id === id)?.serverKey !== item.serverKey)
+    updateMcp([...ids, item.id], account ? [item.id, account] : undefined)
+  }
   const toggleSkillAsset = (skillId: string) => {
     if (selectedSkillSet.has(skillId)) {
       onChange({ ...value, skillAssetIds: value.skillAssetIds.filter(id => id !== skillId) })
@@ -642,134 +287,114 @@ export function MemberLibraryBindingsSection({
     })
   }
 
-  const attachedCount = value.mcpAssetIds.length + value.skillAssetIds.length + (value.disabledRoleMcps?.length ?? 0)
+  const matches = (...terms: (string | undefined)[]) => terms.join(' ').toLowerCase().includes(query.toLowerCase().trim())
+  const selected = mcpAssets.filter(a => selectedMcpSet.has(a.id))
+  const inheritedSkills = roleSkills.filter(skill => !skillAssets.some(a => selectedSkillSet.has(a.id) &&
+    a.name.toLowerCase() === skill.name.toLowerCase()))
 
-  return (
-    <details className={libCss.bindingBox} open={attachedCount > 0 || mcpAssets.length > 0 || skillAssets.length > 0}>
-      <summary>
-        <span>{t('memberLibraryHeading')}</span>
-        <span className={libCss.badge} data-tone={attachedCount > 0 ? 'info' : undefined}>
-          {value.mcpAssetIds.length} MCP · {value.skillAssetIds.length} Skill
-        </span>
-      </summary>
-      <small className={ui.sub}>{t('memberLibrarySummary')}</small>
+  function chip(id: string, name: string, drop?: () => void, expandedIcon: 'plug' | 'blocks' = 'plug') {
+    return <span key={id} className={libCss.chip} data-role={!drop}>
+      <Icon name={drop ? expandedIcon : 'lock'} />{name}
+      {drop && <button type="button" disabled={disabled} aria-label={t('mcpRemove', { name })} onClick={drop}>
+        <Icon name="close" />
+      </button>}
+    </span>
+  }
 
-      {roleExternalMcps.length > 0 && (
-        <div className={libCss.bindingGroup}>
-          <h5>{t('memberLibraryRoleMcps')}</h5>
-          <div className={libCss.bindingList}>
-            {roleExternalMcps.map(mcpName => {
-              const isOff = disabledRoleSet.has(mcpName)
-              return (
-                <label key={mcpName} className={libCss.bindingRow}>
-                  <input
-                    type="checkbox"
-                    checked={!isOff}
-                    disabled={disabled}
-                    aria-label={t('memberLibraryDisableRoleMcp', { name: mcpName })}
-                    onChange={() => toggleRoleMcp(mcpName)}
-                  />
-                  <span className={`${libCss.bindingRowMeta} ${isOff ? libCss.bindingDisabled : ''}`}>
-                    <strong>{mcpName}</strong>
-                    <small>{role?.mcp.mcpServers[mcpName]?.transport}</small>
-                  </span>
-                  <span className={libCss.badge} data-tone={isOff ? 'warn' : undefined}>
-                    {t(isOff ? 'memberLibrarySourceDisabled' : 'memberLibrarySourceRole')}
-                  </span>
-                </label>
-              )
-            })}
-          </div>
+  function row(kind: 'mcp' | 'skills') {
+    const mcp = kind === 'mcp'
+    const open = expanded === kind
+    const inherited = mcp ? roleExternalMcps.filter(key => !disabledRoleSet.has(key) &&
+      !selected.some(a => a.serverKey === key)) : inheritedSkills.map(a => a.name)
+    const ids = mcp ? value.mcpAssetIds : value.skillAssetIds
+    const title = t(mcp ? 'libMcpTab' : 'libSkillTab')
+    const available = (mcp ? mcpAssets : skillAssets).filter(item =>
+      matches(item.id, item.name, item.description, 'serverKey' in item ? item.serverKey : ''))
+    return <div className={libCss.bind}>
+      <div className={libCss.flex}>
+        <strong>{title} <small>{ids.length + inherited.length}</small></strong>
+        <div className={libCss.chips}>
+          {inherited.map(key => chip('role:' + key, key))}
+          {ids.map(id => {
+            const item = (mcp ? mcpAssets : skillAssets).find(a => a.id === id)
+            const account = item && 'serverKey' in item ? accountFor(item, value) : undefined
+            const name = item ? item.name + (account && account.name !== item.name ? ' · ' + account.name : '') :
+              library ? t('memberLibraryMissingAsset', { id }) : id
+            return chip(id, name, () => mcp ? remove(id) : toggleSkillAsset(id), mcp ? 'plug' : 'blocks')
+          })}
+          {!inherited.length && !ids.length && <small>{t('libNoItems')}</small>}
         </div>
-      )}
-
-      {roleSkills.length > 0 && (
-        <div className={libCss.bindingGroup}>
-          <h5>{t('memberLibraryRoleSkills')}</h5>
-          <div className={ui.wrap}>
-            {roleSkills.map(s => (
-              <span key={s.skillDir} className={ui.tag}>{s.name}</span>
-            ))}
-          </div>
-        </div>
-      )}
-
-      <div className={libCss.bindingGroup}>
-        <h5>{t('memberLibraryMcpSelect')}</h5>
-        {mcpAssets.length === 0 ? (
-          <small className={ui.sub}>{t('memberLibraryEmpty')}</small>
-        ) : (
-          <div className={libCss.bindingList}>
-            {mcpAssets.map(asset => {
-              const checked = selectedMcpSet.has(asset.id)
-              const conflict = !checked
-                ? mcpAssets.find(other => selectedMcpSet.has(other.id) && other.serverKey === asset.serverKey)
-                : undefined
-              const st = mcpStatus?.servers[asset.id]
-              const badgeTone = st?.state === 'ready' ? 'ok' : st?.state === 'needs-auth' || st?.state === 'needs-cache' || st?.state === 'missing-dependency' ? 'warn' : undefined
-              return (
-                <label key={asset.id} className={libCss.bindingRow}>
-                  <input
-                    type="checkbox"
-                    checked={checked}
-                    disabled={disabled}
-                    onChange={() => toggleMcpAsset(asset)}
-                  />
-                  <span className={libCss.bindingRowMeta}>
-                    <strong>{asset.name}</strong>
-                    <small>
-                      {asset.serverKey} · {asset.config.transport}
-                      {conflict ? ` · ${t('memberLibraryConflictHint', { key: asset.serverKey, other: conflict.name })}` : ''}
-                    </small>
-                  </span>
-                  {st && (
-                    <span className={libCss.badge} data-tone={badgeTone}>
-                      {st.state === 'ready'
-                        ? t('mcpStatusReady')
-                        : st.state === 'needs-auth'
-                          ? t('mcpStatusNeedsAuth', { secret: st.missingSecret ?? 'Token' })
-                          : st.state === 'needs-cache'
-                            ? t('mcpPreinstall')
-                            : t('mcpStatusMissingBrowser')}
-                    </span>
-                  )}
-                </label>
-              )
-            })}
-          </div>
-        )}
+        <button type="button" aria-expanded={open} disabled={disabled} aria-label={t(open ? 'libFold' : 'libChoose') + ' ' + title}
+          onClick={() => { setExpanded(open ? undefined : kind); setQuery('') }}>
+          {t(open ? 'libFold' : 'libChoose')}<Icon name={open ? 'down' : 'right'} />
+        </button>
       </div>
-
-      {skillAssets.length > 0 && (
-        <div className={libCss.bindingGroup}>
-          <h5>{t('memberLibrarySkillSelect')}</h5>
-          <div className={libCss.bindingList}>
-            {skillAssets.map(skill => {
-              const checked = selectedSkillSet.has(skill.id)
-              return (
-                <label key={skill.id} className={libCss.bindingRow}>
-                  <input
-                    type="checkbox"
-                    checked={checked}
-                    disabled={disabled}
-                    onChange={() => toggleSkillAsset(skill.id)}
-                  />
-                  <span className={libCss.bindingRowMeta}>
-                    <strong>{skill.name}</strong>
-                    <small>{skill.description || `${skill.id} · ${t('skillCount', { count: skill.files.length + 1 })}`}</small>
-                  </span>
-                  <span className={libCss.badge}>{t('skillCount', { count: skill.files.length + 1 })}</span>
-                </label>
-              )
-            })}
+      {open && <div className={libCss.options}>
+        <label className={libCss.search}><Icon name="search" />
+          <input type="search" value={query} placeholder={t('libSearchPlaceholder')} aria-label={t('libSearchPlaceholder')}
+            onKeyDown={e => { if (e.key === 'Enter') e.preventDefault() }} onChange={e => setQuery(e.target.value)} />
+        </label>
+        {(mcp ? roleExternalMcps.length : roleSkills.length) > 0 && <small>{t('memberLibrarySourceRole')}</small>}
+        {mcp ? roleExternalMcps.filter(key => matches(key)).map(key => {
+          const override = selected.find(a => a.serverKey === key)
+          const off = disabledRoleSet.has(key)
+          return <div className={libCss.option} key={key}>
+            <Icon name="plug" />
+            <span className={libCss.meta}><strong>{key}</strong>
+              <small>{override ? t('libOverride', { name: override.name }) : role?.mcp.mcpServers[key]?.transport}</small>
+            </span>
+            {override ? <button type="button" disabled={disabled} onClick={() =>
+              updateMcp(value.mcpAssetIds.filter(id => id !== override.id), undefined, key)}>{t('libRestore')}</button> :
+              <input type="checkbox" role="switch" aria-label={key} checked={!off} disabled={disabled} onChange={() => toggleRoleMcp(key)} />}
           </div>
-        </div>
-      )}
-    </details>
-  )
-}
+        }) : roleSkills.filter(a => matches(a.name, a.description)).map(a =>
+          <div key={a.skillDir} className={libCss.option}><Icon name="blocks" /><span className={libCss.meta}>
+            <strong>{a.name}</strong><small>{inheritedSkills.includes(a) ? a.description : t('libOverride', { name: a.name })}</small>
+          </span><Icon name="lock" /></div>)}
+        <small>{t('tabLibrary')} · {available.length}</small>
+        {loadError && <div role="alert" className={ui.error}>{loadError}</div>}
+        {!available.length && !loadError && <p className={ui.sub}>
+          {t(!library && api.listLibraryAssets ? 'mgLoading' : query.trim() ? 'libNoMatches' : 'memberLibraryEmpty')}
+        </p>}
+        {available.map(item => {
+          const service = 'serverKey' in item ? item : undefined
+          const checked = ids.includes(item.id)
+          const conflict = service && !checked && selected.find(a => a.serverKey === service.serverKey)
+          const accounts = accountsFor(service)
+          const status = service && mcpStatus?.servers[item.id]
+          return <div className={libCss.option} key={item.id}>
+            {service ? <McpLogo preset={presets.find(p => p.key === service.presetKey)} /> : <Icon name="blocks" />}
+            <div className={libCss.meta}>
+              <strong>{item.name}</strong>
+              <small>{conflict ? t('memberLibraryConflictHint', { key: conflict.serverKey, other: conflict.name }) :
+                service ? service.serverKey + ' · ' + service.config.transport : item.description}</small>
+              {status && status.state !== 'ready' && <small className={libCss.badge} data-tone="warn">
+                {status.state === 'needs-auth' ? t('mcpStatusNeedsAuth', { secret: status.missingSecret ?? 'Token' }) :
+                  t(status.state === 'needs-cache' ? 'mcpPreinstall' : status.state === 'preparing' ? 'mcpStatusPreparing' :
+                    status.state === 'missing-dependency' ? status.missingBrowser ? 'mcpStatusMissingBrowser' : 'mcpStatusMissingCmd' : 'mcpStatusError')}
+              </small>}
+            </div>
+            {service && !!accounts.length && <select aria-label={t('libSelectAccount') + ' · ' + item.name}
+              value={accountFor(service, value)?.id ?? ''} disabled={disabled} onChange={e => attach(service, e.target.value)}>
+              <option value="" disabled>{t('libSelectAccount')}</option>
+              {accounts.map(a => <option key={a.id} value={a.id} disabled={service.unavailableAccountIds?.includes(a.id)}>
+                {a.name}{a.login && ' · ' + a.login}{service.unavailableAccountIds?.includes(a.id) ? ' · ' + t('libSecretNotConfiguredNoEnv') : ''}
+              </option>)}
+            </select>}
+            {(checked || !accounts.length) && <button type="button" disabled={disabled} aria-pressed={checked}
+              aria-label={t(checked ? 'libUnbind' : 'libChoose') + ' ' + item.name}
+              onClick={() => service ? checked ? remove(item.id) : attach(service) : toggleSkillAsset(item.id)}>
+              {t(checked ? 'libUnbind' : 'libChoose')}
+            </button>}
+          </div>
+        })}
+      </div>}
+    </div>
+  }
 
-export function formatSkillSummaryBytes(files: readonly { readonly sizeBytes: number }[]): string {
-  const total = files.reduce((sum, f) => sum + f.sizeBytes, 0)
-  return formatBytes(total)
+  return <section className={libCss.bindingBox}>
+    <div className={libCss.bindHeading}><strong>{t('memberLibraryHeading')}</strong><small>{t('libOnlyMember')}</small></div>
+    {row('mcp')}
+    {row('skills')}
+  </section>
 }

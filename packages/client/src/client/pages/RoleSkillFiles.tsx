@@ -249,6 +249,7 @@ interface SkillAssetsEditorProps {
   onError: (message: string) => void
   onPendingChange: (pending: boolean) => void
   singleSkillMode?: boolean
+  inlineActionClass?: string
 }
 
 type Action = { kind: 'add' | 'rename' | 'remove' | 'delete' | 'create' }
@@ -299,7 +300,7 @@ function AssetContent({ skill, asset, cache, api, roleRef, onEdit }: {
 }
 
 export function SkillAssetsEditor({
-  skills, index, startAdding, onSelect, roleRef, api, disabled, onChange, onError, onPendingChange, inherit, onInherit, singleSkillMode = false,
+  skills, index, startAdding, onSelect, roleRef, api, disabled, onChange, onError, onPendingChange, inherit, onInherit, singleSkillMode = false, inlineActionClass,
 }: SkillAssetsEditorProps) {
   const { t } = useI18n()
   // Replacing an asset changes its identity and invalidates its cached text.
@@ -505,74 +506,7 @@ export function SkillAssetsEditor({
   }
 
   const directoryInput = { webkitdirectory: '' } as React.InputHTMLAttributes<HTMLInputElement>
-  return <>
-    {!singleSkillMode && <>
-      <div className={css.inherit}>
-        <label className={ui.check}>
-          <input type="checkbox" checked={inherit} onChange={e => onInherit(e.target.checked)} />
-          {t('mgInherit')}
-        </label>
-        <small className={ui.sub}>{t('mgSkillHint')}</small>
-      </div>
-      <div className={css.heading}>
-        <h3>{t('rolesSkillsSectionLabel')}</h3>
-        <div className={css.tools}>
-          <button type="button" onClick={() => importInput.current?.click()}><Icon name="import" />{t('skillImportFolderBtn')}</button>
-          <button type="button" className={ui.accent} onClick={() => show({ kind: 'add' })}><Icon name="plus" />{t('mgNewSkill')}</button>
-        </div>
-        <input ref={importInput} type="file" hidden multiple {...directoryInput} aria-label={t('skillImportFolderBtn')}
-          onChange={e => pickFiles('import', e.currentTarget)} />
-      </div>
-    </>}
-    {notice && <p className={ui.success}>{notice}</p>}
-    {skill ? <div className={css.frame}
-      onDragOver={e => e.preventDefault()}
-      onDrop={e => {
-        e.preventDefault()
-        if (!disabled && !action && e.dataTransfer.files.length) show({ kind: 'files', files: Array.from(e.dataTransfer.files) })
-      }}>
-      <div className={css.toolbar}>
-        <div className={css.picker}>
-          {singleSkillMode ? (
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, paddingInline: 4, minWidth: 0 }}>
-              <Icon name="layers" />
-              <strong className={css.clip}>{skill.name}</strong>
-            </span>
-          ) : (
-            <SkillMenu label={t('skillSelect')} trigger={<><Icon name="layers" /><strong className={css.clip}>{skill.name}</strong><Icon name="down" /></>}>
-              {skills.map((s, i) => <button type="button" key={i} aria-pressed={i === index} title={s.name} onClick={() => onSelect(i)}>
-                <Icon name="layers" /><span className={css.clip}>{s.name}</span><small>{t('skillCount', { count: s.assets.length + 1 })}</small>
-              </button>)}
-            </SkillMenu>
-          )}
-          <SkillMenu label={t('skillActions')} trigger={<Icon name="more" />}>
-            <button type="button" onClick={() => show({ kind: 'rename' })}><Icon name="pencil" />{t('skillRename')}</button>
-            {!singleSkillMode && api.saveLibrarySkillAsset && roleRef?.teamId !== 'library' && (
-              <button type="button" onClick={() => void copySkillToLibrary()}>
-                <Icon name="blocks" />{t('libCopySkillToLibrary')}
-              </button>
-            )}
-            {!singleSkillMode && (
-              <button type="button" className={css.danger} onClick={() => show({ kind: 'remove' })}><Icon name="trash" />{t('skillRemove')}</button>
-            )}
-          </SkillMenu>
-        </div>
-        <div className={css.tools}>
-          <button type="button" onClick={() => show({ kind: 'create' })}><Icon name="addFile" />{t('skillNewFileBtn')}</button>
-          <SkillMenu label={t('skillUpload')} alignEnd trigger={<><Icon name="upload" />{t('skillUpload')}<Icon name="down" /></>}>
-            <button type="button" onClick={() => fileInput.current?.click()}><Icon name="file" />{t('skillUploadFilesBtn')}</button>
-            <button type="button" onClick={() => folderInput.current?.click()}><Icon name="project" />{t('skillUploadFolderBtn')}</button>
-          </SkillMenu>
-        </div>
-        <input type="file" hidden multiple ref={fileInput} aria-label={t('skillUploadFilesBtn')} onChange={e => pickFiles('files', e.currentTarget)} />
-        <input type="file" hidden multiple ref={folderInput} {...directoryInput} aria-label={t('skillUploadFolderBtn')} onChange={e => pickFiles('folder', e.currentTarget)} />
-      </div>
-      <SkillWorkspace key={skill.sourceName ?? `new:${index}`} skillName={skill.name} paths={paths} folders={folders} active={active} modified={modified}
-        onSelect={selectPath} onDelete={() => show({ kind: 'delete' })}>
-        <AssetContent key={active} cache={cache} skill={skill} asset={asset} roleRef={roleRef} api={api} onEdit={edit} />
-      </SkillWorkspace>
-    </div> : <div className={css.empty}><Icon name="layers" /><strong>{t('mgNoSkills')}</strong>{t('skillEmpty')}</div>}
-    {action && <SkillDialog title={titles[action.kind]} submit={submits[action.kind]} busy={busy}
+  const actionPanel = action && <SkillDialog inline={singleSkillMode} className={inlineActionClass} title={titles[action.kind]} submit={submits[action.kind]} busy={busy}
       danger={action.kind === 'remove' || action.kind === 'delete'} onCancel={closeAction} onSubmit={() => void apply()}>
       {(action.kind === 'add' || action.kind === 'rename') && <>
         <label>{t('mgSkillDir')}<input type="text" value={value} maxLength={96} placeholder={t('rolesSkillNamePlaceholder')}
@@ -604,6 +538,80 @@ export function SkillAssetsEditor({
         <label className={ui.check}><input type="checkbox" checked={replace} onChange={e => setReplace(e.target.checked)} />{t('skillReplace')}</label>
       </>}
       {error && <p role="alert" className={ui.error}>{error}</p>}
-    </SkillDialog>}
+    </SkillDialog>
+
+  return <>
+    {!singleSkillMode && <>
+      <div className={css.inherit}>
+        <label className={ui.check}>
+          <input type="checkbox" checked={inherit} onChange={e => onInherit(e.target.checked)} />
+          {t('mgInherit')}
+        </label>
+        <small className={ui.sub}>{t('mgSkillHint')}</small>
+      </div>
+      <div className={css.heading}>
+        <h3>{t('rolesSkillsSectionLabel')}</h3>
+        <div className={css.tools}>
+          <button type="button" onClick={() => importInput.current?.click()}><Icon name="import" />{t('skillImportFolderBtn')}</button>
+          <button type="button" className={ui.accent} onClick={() => show({ kind: 'add' })}><Icon name="plus" />{t('mgNewSkill')}</button>
+        </div>
+        <input ref={importInput} type="file" hidden multiple {...directoryInput} aria-label={t('skillImportFolderBtn')}
+          onChange={e => pickFiles('import', e.currentTarget)} />
+      </div>
+    </>}
+    {notice && <p className={ui.success}>{notice}</p>}
+    {skill ? <div className={css.frame}
+      onDragOver={e => e.preventDefault()}
+      onDrop={e => {
+        e.preventDefault()
+        if (!disabled && !action && e.dataTransfer.files.length) show({ kind: 'files', files: Array.from(e.dataTransfer.files) })
+      }}>
+      <fieldset className={ui.fieldset} disabled={!!action && singleSkillMode}>
+        <div className={css.toolbar}>
+          <div className={css.picker}>
+            {singleSkillMode ? (
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, paddingInline: 4, minWidth: 0 }}>
+                <Icon name="layers" />
+                <strong className={css.clip}>{skill.name}</strong>
+              </span>
+            ) : (
+              <SkillMenu label={t('skillSelect')} trigger={<><Icon name="layers" /><strong className={css.clip}>{skill.name}</strong><Icon name="down" /></>}>
+                {skills.map((s, i) => <button type="button" key={i} aria-pressed={i === index} title={s.name} onClick={() => onSelect(i)}>
+                  <Icon name="layers" /><span className={css.clip}>{s.name}</span><small>{t('skillCount', { count: s.assets.length + 1 })}</small>
+                </button>)}
+              </SkillMenu>
+            )}
+            <SkillMenu label={t('skillActions')} trigger={<Icon name="more" />}>
+              <button type="button" onClick={() => show({ kind: 'rename' })}><Icon name="pencil" />{t('skillRename')}</button>
+              {!singleSkillMode && api.saveLibrarySkillAsset && roleRef?.teamId !== 'library' && (
+                <button type="button" onClick={() => void copySkillToLibrary()}>
+                  <Icon name="blocks" />{t('libCopySkillToLibrary')}
+                </button>
+              )}
+              {!singleSkillMode && (
+                <button type="button" className={css.danger} onClick={() => show({ kind: 'remove' })}><Icon name="trash" />{t('skillRemove')}</button>
+              )}
+            </SkillMenu>
+          </div>
+          <div className={css.tools}>
+            <button type="button" onClick={() => show({ kind: 'create' })}><Icon name="addFile" />{t('skillNewFileBtn')}</button>
+            <SkillMenu label={t('skillUpload')} alignEnd trigger={<><Icon name="upload" />{t('skillUpload')}<Icon name="down" /></>}>
+              <button type="button" onClick={() => fileInput.current?.click()}><Icon name="file" />{t('skillUploadFilesBtn')}</button>
+              <button type="button" onClick={() => folderInput.current?.click()}><Icon name="project" />{t('skillUploadFolderBtn')}</button>
+            </SkillMenu>
+          </div>
+          <input type="file" hidden multiple ref={fileInput} aria-label={t('skillUploadFilesBtn')} onChange={e => pickFiles('files', e.currentTarget)} />
+          <input type="file" hidden multiple ref={folderInput} {...directoryInput} aria-label={t('skillUploadFolderBtn')} onChange={e => pickFiles('folder', e.currentTarget)} />
+        </div>
+      </fieldset>
+      {singleSkillMode && actionPanel}
+      <fieldset className={ui.fieldset} disabled={!!action && singleSkillMode}>
+        <SkillWorkspace key={skill.sourceName ?? `new:${index}`} skillName={skill.name} paths={paths} folders={folders} active={active} modified={modified}
+          onSelect={selectPath} onDelete={() => show({ kind: 'delete' })}>
+          <AssetContent key={active} cache={cache} skill={skill} asset={asset} roleRef={roleRef} api={api} onEdit={edit} />
+        </SkillWorkspace>
+      </fieldset>
+    </div> : <div className={css.empty}><Icon name="layers" /><strong>{t('mgNoSkills')}</strong>{t('skillEmpty')}</div>}
+    {!singleSkillMode && actionPanel}
   </>
 }

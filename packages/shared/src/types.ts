@@ -86,6 +86,10 @@ export interface McpStatusSnapshot {
 
 export interface LibraryMcpSecretSlot {
   readonly secretId: string
+  /** Slots with the same account ID are injected together. Legacy slots form the default account. */
+  readonly accountId?: string
+  readonly accountName?: string
+  readonly accountLogin?: string
   readonly target: 'header' | 'env'
   readonly fieldName: string
   readonly prefix?: string
@@ -102,6 +106,8 @@ export interface LibraryMcpAsset {
   readonly serverKey: string
   readonly config: McpServerConfig
   readonly secretSlots?: readonly LibraryMcpSecretSlot[]
+  /** Host-computed status, never persisted with the asset. */
+  readonly unavailableAccountIds?: readonly string[]
   readonly contentHash: string
   readonly updatedAt: string
 }
@@ -125,6 +131,8 @@ export interface LibrarySnapshot {
 
 export interface MemberLibraryBindings {
   readonly mcpAssetIds: readonly string[]
+  /** Asset ID -> stable account ID. No credentials are stored with members. */
+  readonly mcpAccountIds?: Readonly<Record<string, string>>
   readonly skillAssetIds: readonly string[]
   readonly disabledRoleMcps?: readonly string[]
 }

@@ -1,46 +1,231 @@
-.presetStrip {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
-  gap: 8px;
+.scroll {
+  min-height: 0;
+  flex: 1;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
 }
-.presetBtn {
+.page {
+  max-width: 1020px;
+  padding: 24px clamp(18px, 3cqw, 36px) 48px;
+  margin: auto;
+  overflow-wrap: anywhere;
+}
+.page :is(h1,h2,h3) { margin: 0; line-height: 1.45; color: var(--ink); font-weight: 650; }
+.page h1 { font-size: 20px; letter-spacing: -.2px; }
+.page h2 { font-size: 18px; }
+.page h3 { font-size: 14px; font-weight: 600; }
+.page summary { cursor: pointer; color: var(--soft); font-size: 13px; }
+.page summary:hover { color: var(--ink); }
+.page pre {
+  background: var(--tint);
+  border: 1px solid var(--line);
+  padding: 13px 15px;
+  border-radius: 8px;
+  font: 12px/1.7 var(--dsw-font-mono, Consolas, monospace);
+  color: var(--ink);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.head, .tools, .tabs, .hero, .trail, .flex, .accountRow, .groupTitle, .option, .bindHeading, .chips, .prompt {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
-  padding: 8px 10px;
+  min-width: 0;
+}
+.head, .groupTitle, .bindHeading { justify-content: space-between; }
+.page :is(.head,.tabs,.grid,.trail,.prompt) button,
+.page > .groupTitle button, .bindingBox button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 6px 10px;
+  background: transparent;
+  border: 0;
+  border-radius: 7px;
+  color: var(--soft);
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.4;
+  font-weight: 500;
+  cursor: pointer;
+  min-width: 0;
+  transition: background .14s, color .14s, border-color .14s;
+}
+.page :is(.head,.tabs,.grid,.trail,.prompt) button:enabled:hover,
+.page > .groupTitle button:enabled:hover, .bindingBox button:enabled:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+.page button.primary, .page .tools > div > button {
+  padding: 7px 14px;
+  background: var(--primary);
+  color: #fff;
+  border-radius: 7px;
+  box-shadow: 0 1px 2px #1544ad24;
+  font-size: 13px;
+  font-weight: 600;
+}
+.page button.primary:enabled:hover, .page .tools > div > button:enabled:hover {
+  background: #294fb6;
+  color: #fff;
+}
+.page button.primary:focus-visible, .page .tools > div > button:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: -4px;
+}
+.page button.danger { color: var(--red); }
+.page button.danger:enabled:hover {
+  color: var(--red);
+  background: color-mix(in srgb, var(--red) 8%, transparent);
+}
+.page button:disabled { cursor: not-allowed; }
+.page .tools [role=group] button { justify-content: flex-start; width: 100%; color: var(--ink); }
+.search, .bindingBox label.search {
+  min-width: 0;
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  padding: 0 11px;
+  color: var(--sub);
+  background: var(--paper);
   border: 1px solid var(--line);
   border-radius: 9px;
-  background: var(--nav);
-  text-align: left;
-  color: var(--ink);
 }
-.presetBtn:hover:enabled {
+.search:focus-within, .bindingBox label.search:focus-within {
   border-color: var(--blue);
-  background: var(--active);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--blue) 13%, transparent);
 }
-.presetBtn strong {
-  display: block;
-  font-size: 12.5px;
+.tools .search { width: clamp(200px, 29cqw, 300px); }
+.search svg, .entry svg { flex: none; }
+.tools > button svg, .tools .search svg { width: 16px; height: 16px; }
+.tools .search input, .bindingBox .search input[type=search] {
+  flex: 1;
+  min-width: 0;
+  font: inherit;
+  font-size: 13px;
+  border: 0;
+  background: transparent;
+  outline: none;
+  color: var(--ink);
+  height: 34px;
+  padding: 0;
 }
-.presetBtn small {
-  display: block;
-  font-size: 11px;
+.tabs { margin: 14px 0 4px; gap: 20px; border-bottom: 1px solid var(--line); }
+.page .tabs button {
+  position: relative;
+  padding: 11px 0;
+  min-height: 43px;
+  font-size: 14px;
+  font-weight: 500;
+  border-radius: 0;
   color: var(--soft);
 }
-
-.vaultBox {
-  display: grid;
-  gap: 10px;
+.page .tabs button:enabled:hover, .page .tabs button[aria-pressed=true] {
+  background: transparent;
+  color: var(--blue);
+}
+.page .tabs button[aria-pressed=true] { font-weight: 600; }
+.page .tabs button[aria-pressed=true]::after {
+  content: '';
+  position: absolute;
+  inset: auto 0 -1px;
+  height: 2px;
+  background: currentColor;
+  border-radius: 2px;
+}
+.section { margin-top: 24px; }
+.grid { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); margin: 12px 0 0; gap: 10px 14px; }
+.page .grid .entry {
+  width: 100%;
+  gap: 12px;
   padding: 12px 14px;
-  border-radius: 10px;
-  border: 1px solid color-mix(in srgb, var(--blue) 22%, var(--line));
-  background: color-mix(in srgb, var(--blue) 4%, var(--nav));
-}
-.vaultBox h4 {
-  margin: 0;
-  font-size: 13px;
+  text-align: left;
   color: var(--ink);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
 }
+.page .grid .entry:enabled:hover {
+  background: var(--tint);
+  border-color: color-mix(in srgb, var(--blue) 32%, var(--line));
+}
+.page .grid .entry > svg { width: 16px; height: 16px; color: var(--sub); }
+.page .grid .entry:enabled:hover > svg { color: var(--blue); }
+.entry > span:first-child, .hero > span:first-child {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 40px;
+  height: 40px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--paper);
+  box-shadow: 0 1px 3px #2336560d;
+}
+.entry > span.skillIcon, .hero > span.skillIcon {
+  color: var(--blue);
+  background: var(--active);
+  border-color: color-mix(in srgb, var(--blue) 14%, transparent);
+  box-shadow: none;
+}
+.skillIcon svg { width: 20px; height: 20px; }
+.meta { min-width: 0; flex: 1; display: flex; align-items: flex-start; flex-direction: column; gap: 3px; overflow-wrap: anywhere; }
+.meta strong { font-size: 14px; font-weight: 600; color: var(--ink); }
+.meta small, .bindingBox small { font-size: 12px; font-weight: 400; color: var(--soft); }
+.entry strong { font-size: 14px; font-weight: 600; }
+.entry small, .hero small { font-size: 12px; }
+.entry small { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.trail { color: var(--soft); font-size: 12px; gap: 6px; margin: 0 0 16px; }
+.page .trail button { margin-left: -8px; font-size: 12px; min-height: 28px; padding: 4px 8px; }
+.trail svg { width: 14px; height: 14px; }
+.hero { gap: 12px; flex-wrap: nowrap; }
+.head .hero { flex: 1 1 240px; }
+.page form > fieldset > div:first-child { padding: 0; overflow: visible; gap: 15px; }
+.page form > div:last-child { padding: 14px 0; margin-top: 20px; background: var(--paper); }
+.page :is(input:not([type=checkbox]):not([type=search]), select, textarea):focus {
+  border-color: var(--blue);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--blue) 13%, transparent);
+  outline: none;
+}
+.page .preview textarea:focus, .search input:focus {
+  box-shadow: none;
+}
+.page input:disabled { color: var(--sub); background: var(--nav); }
+.groupTitle { border-top: 1px solid var(--line); margin: 20px 0 10px; padding-top: 16px; }
+.page form .groupTitle { margin: 0; }
+.page form .accountForm .flex { gap: 6px; }
+.groupTitle .flex { color: var(--soft); font-size: 12px; }
+.accountRow { padding: 12px 0; gap: 12px; }
+.accountRow + .accountRow { border-top: 1px solid var(--line); }
+.page form .accountRow { padding-block: 0; border: 0; }
+.accountForm {
+  background: var(--tint);
+  border: 1px solid var(--line);
+  padding: 14px 16px;
+  border-radius: 10px;
+  display: grid;
+  gap: 12px;
+  grid-template-columns: minmax(0,1fr);
+}
+.prompt {
+  background: var(--tint);
+  border: 1px solid color-mix(in srgb, var(--blue) 22%, var(--line));
+  padding: 10px 14px;
+  border-radius: 9px;
+  position: sticky;
+  top: 0;
+  z-index: 6;
+  margin-bottom: 14px;
+  font-size: 13px;
+}
+.preview { height: clamp(320px, 47vh, 560px); border: 1px solid var(--line); border-radius: 9px; display: flex; overflow: hidden; }
+.preview button { font: inherit; color: inherit; background: transparent; border: 0; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; }
+.preview textarea { background: var(--paper); color: var(--ink); border: 0; }
 
 .badge {
   display: inline-flex;
@@ -70,93 +255,51 @@
   background: color-mix(in srgb, var(--red) 10%, var(--paper));
 }
 
-.bindingBox {
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  padding: 10px 12px;
-  background: var(--nav);
-  display: grid;
-  gap: 10px;
+.bindingBox { border: 1px solid var(--line); background: var(--paper); border-radius: 10px; container-type: inline-size; min-width: 0; }
+.bindHeading { border-radius: 10px 10px 0 0; background: var(--tint); padding: 10px 13px; }
+.bind { border-top: 1px solid var(--line); padding: 11px 13px; font-size: 13px; }
+.bind > .flex > strong { min-width: 92px; }
+.bind strong small { margin-left: 4px; }
+.chips { flex: 1; gap: 6px; }
+.chip { display: inline-flex; align-items: center; gap: 4px; padding: 4px 7px; background: var(--active); color: var(--blue); border-radius: 6px; font-size: 12px; overflow-wrap: anywhere; }
+.chip[data-role=true] { background: var(--hover); color: var(--soft); }
+.chip svg { width: 13px; height: 13px; flex: none; }
+.bindingBox .chip button { color: inherit; min-height: 16px; padding: 0; width: 16px; flex: none; }
+.bindingBox .flex > button, .bindingBox .option button { color: var(--blue); font-size: 12px; padding: 5px 7px; min-height: 28px; }
+.options { border-top: 1px solid var(--line); padding: 11px 0 0; margin-top: 10px; }
+.bindingBox .options .search { border-radius: 8px; padding-inline: 10px; }
+.bindingBox .search input[type=search] { height: 32px; min-height: 30px; font-size: 13px; }
+.options > small { display: block; margin: 12px 0 3px; }
+.option { padding: 10px 2px; }
+.option + .option { border-top: 1px solid var(--line); }
+.option .meta { flex: 1 1 115px; }
+.option strong { font-size: 13px; }
+.option > span:first-child { width: 32px; height: 32px; }
+.option > span:first-child svg { width: 20px; height: 20px; }
+.bindingBox .option select { width: min(42%, 216px); font-size: 12px; min-height: 33px; min-width: 0; height: 33px; color: var(--ink); border: 1px solid var(--line); background: var(--paper); padding: 4px 7px; border-radius: 6px; }
+.bindingBox .option input[type=checkbox] { min-height: 18px; height: 18px; width: 18px; accent-color: var(--blue); cursor: pointer; }
+.bindingBox .option button { background: var(--active); }
+.bindingBox .option button[aria-pressed=true] { color: var(--soft); background: var(--nav); }
+@container (max-width: 700px) {
+  .page { padding: 20px 18px; }
+  .grid { column-gap: 10px; }
+  .page .grid .entry { gap: 10px; }
 }
-.bindingBox > summary {
-  cursor: pointer;
-  font-weight: 600;
-  font-size: 13px;
-  color: var(--ink);
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  list-style: none;
+@container (max-width: 610px) {
+  .grid { grid-template-columns: minmax(0,1fr); gap: 8px; }
+  .tools { flex: 1 1 100%; gap: 6px; }
+  .tools .search { flex: 1; }
+  .section { margin-top: 20px; }
+  .page h1 { font-size: 18px; }
+  .page .grid .entry { padding: 10px 12px; }
 }
-.bindingBox > summary::-webkit-details-marker {
-  display: none;
-}
-.bindingGroup {
-  display: grid;
-  gap: 6px;
-}
-.bindingGroup h5 {
-  margin: 0;
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--soft);
-}
-.bindingList {
-  display: grid;
-  gap: 6px;
-}
-.bindingRow {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 7px 9px;
-  border-radius: 8px;
-  border: 1px solid var(--line);
-  background: var(--paper);
-  font-size: 12.5px;
-  cursor: pointer;
-}
-.bindingRow input[type=checkbox] {
-  width: auto;
-  min-height: 0;
-  margin: 0;
-  flex: none;
-}
-.bindingRowMeta {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-.bindingRowMeta strong {
-  font-size: 12.5px;
-  color: var(--ink);
-  font-weight: 600;
-}
-.bindingRowMeta small {
-  font-size: 11px;
-  color: var(--soft);
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.bindingDisabled {
-  opacity: 0.65;
-  text-decoration: line-through;
+@container (max-width: 500px) {
+  .bind > .flex > strong { flex: 1; }
+  .chips { order: 3; flex-basis: 100%; }
+  .bindingBox .option select { flex: 1 1 60%; }
+  .bindingBox .option:has(select) .meta { flex-basis: 70%; }
 }
 
-.skillPreviewList {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-.skillFileChip {
-  font-family: var(--dsw-font-mono, Consolas, monospace);
-  font-size: 12px;
-  padding: 4px 8px;
-  border-radius: 6px;
-  background: var(--nav);
-  border: 1px solid var(--line);
-  color: var(--ink);
-}
+.fileAction { display: grid; gap: 10px; padding: 14px; border-bottom: 1px solid var(--line); background: var(--tint); }
+.fileAction code { color: var(--soft); font-size: 12px; }
+.page .fileAction h3 { font-size: 14px; }

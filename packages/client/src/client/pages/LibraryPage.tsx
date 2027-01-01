@@ -12,8 +12,12 @@ import type { LibrarySubTab, TeamCraftClientApi } from '../types.js'
 import { useI18n } from '../i18n.js'
 import { Icon } from '../Management.js'
 import { McpLogo, presets } from './McpPresets.js'
-import { LibraryMcpDrawer, LibrarySkillDrawer } from './LibraryEditors.js'
-import { SkillDialog } from './SkillWorkspace.js'
+import { LibrarySkillEditor } from './LibraryEditors.js'
+import { LibraryMcpEditor } from './LibraryMcpEditor.js'
+import { accountFor, accountsFor, boundAccountId } from './library-accounts.js'
+import { MemberAvatar, resolveMemberAvatarId } from '../MemberAvatar.js'
+import { CLIENT_SKILL_MAX_INLINE_EDIT_BYTES, formatBytes } from './RoleSkillFiles.js'
+import { ENTRY, SkillMenu, SkillText, SkillWorkspace, folderPaths } from './SkillWorkspace.js'
 import ui from '../management.module.css'
 import libCss from './library.module.css'
 import styles from '../styles.module.css'
@@ -43,19 +47,18 @@ export function LibraryPage({
   const [mcpStatus, setMcpStatus] = useState<McpStatusSnapshot | undefined>(undefined)
   const [loading, setLoading] = useState(true)
   const [query, setQuery] = useState('')
-  const [selectedMcpId, setSelectedMcpId] = useState('')
-  const [selectedSkillId, setSelectedSkillId] = useState('')
-  const [mcpDrawer, setMcpDrawer] = useState<{ readonly asset?: LibraryMcpAsset } | null>(null)
-  const [skillDrawer, setSkillDrawer] = useState<{ readonly asset?: LibrarySkillAsset } | null>(null)
-  const [confirmDelete, setConfirmDelete] = useState<
-    | { readonly kind: 'mcp'; readonly asset: LibraryMcpAsset }
-    | { readonly kind: 'skill'; readonly asset: LibrarySkillAsset }
-    | null
-  >(null)
+  const [view, setView] = useState<{
+    asset?: LibraryMcpAsset | LibrarySkillAsset
+    preset?: typeof presets[number]
+    editing: boolean
+  } | null>(null)
+  const scroll = React.useRef<HTMLDivElement>(null)
+  const [dirty, setDirty] = useState(false)
+  const [discard, setDiscard] = useState<'list' | 'detail' | null>(null)
+  const [confirmDelete, setConfirmDelete] = useState(false)
+  const [deleting, setDeleting] = useState(false)
   const [preparingId, setPreparingId] = useState<string | null>(null)
   const [error, setError] = useState('')
-
-  const drawerOpen = mcpDrawer !== null || skillDrawer !== null
 
   useEffect(() => {
     setQuery('')
@@ -97,10 +100,6 @@ export function LibraryPage({
       [asset.id, asset.name, asset.description].join(' ').toLowerCase().includes(term),
     )
   }, [library.skillAssets, query])
-
-  const selectedMcp = visibleMcps.find(a => a.id === selectedMcpId) ?? visibleMcps[0]
-  const selectedSkill = visibleSkills.find(a => a.id === selectedSkillId) ?? visibleSkills[0]
-
   const linkedMembersFor = useCallback(
     (kind: 'mcp' | 'skill', assetId: string): LinkedMemberEntry[] => {
       const hits: LinkedMemberEntry[] = []
@@ -131,25 +130,57 @@ export function LibraryPage({
       setPreparingId(null)
     }
   }
+  const isMcp = subTab === 'mcp'
+  const rawAsset = view?.asset
+  const asset = rawAsset
+    ? ('serverKey' in rawAsset
+        ? library.mcpAssets.find(a => a.id === rawAsset.id)
+        : library.skillAssets.find(a => a.id === rawAsset.id)) ?? rawAsset
+    : undefined
+  const mcp = asset && 'serverKey' in asset ? asset : undefined
+  const skill = asset && 'files' in asset ? asset : undefined
+  const linked = asset ? linkedMembersFor(mcp ? 'mcp' : 'skill', asset.id) : []
+  const accounts = accountsFor(mcp)
+  const st = mcp ? mcpStatus?.servers[mcp.id] : undefined
+  const cached = st?.source === 'global' || st?.source === 'npx-cache' || st?.source === 'managed-cache'
 
-  async function handleDeleteConfirmed() {
-    if (!confirmDelete) return
+  function navigate(next: typeof view) {
+    setView(next)
+    setDirty(false)
+    setDiscard(null)
+    setConfirmDelete(false)
     setError('')
+  }
+
+  function back(destination: 'list' | 'detail', force = false) {
+    if (!force && dirty) {
+      if (scroll.current) scroll.current.scrollTop = 0
+      return setDiscard(destination)
+    }
+    navigate(destination === 'detail' && asset ? { asset, editing: false } : null)
+  }
+
+  function afterSave(saved: LibraryMcpAsset | LibrarySkillAsset) {
+    navigate({ asset: saved, editing: false })
+    void loadLibrary()
+    void onRefreshAll().catch(err => setError(String(err)))
+  }
+
+  async function remove() {
+    if (!asset || linked.length || deleting) return
+    setDeleting(true)
     try {
-      if (confirmDelete.kind === 'mcp') {
-        await api.deleteLibraryMcpAsset?.({ assetId: confirmDelete.asset.id })
-      } else {
-        await api.deleteLibrarySkillAsset?.({ assetId: confirmDelete.asset.id })
-      }
-      setConfirmDelete(null)
+      if (mcp) await api.deleteLibraryMcpAsset?.({ assetId: asset.id })
+      else await api.deleteLibrarySkillAsset?.({ assetId: asset.id })
+      navigate(null)
       await loadLibrary()
       await onRefreshAll()
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
-      setConfirmDelete(null)
+      setError(String(err))
+    } finally {
+      setDeleting(false)
     }
   }
-
   function renderMcpStatusBadge(st: McpServerStatusEntry | undefined, assetId: string) {
     if (!st) return null
     const isPrep = preparingId === assetId || st.state === 'preparing'
@@ -180,364 +211,193 @@ export function LibraryPage({
     }
     return <span className={libCss.badge} data-tone={tone}>{label}</span>
   }
+  function newSkill() {
+    onSelectSubTab('skills')
+    navigate({ editing: true })
+  }
 
-  return (
-    <div className={styles.shell + ' ' + ui.management}>
-      <div className={ui.toolbar}>
-        <nav className={ui.tabs} aria-label={t('libHeading')}>
-          <button
-            type="button"
-            aria-pressed={subTab === 'mcp'}
-            disabled={drawerOpen}
-            aria-label={`${t('libMcpTab')} (${library.mcpAssets.length})`}
-            onClick={() => onSelectSubTab('mcp')}
-          >
-            {t('libMcpTab')} <span>{library.mcpAssets.length}</span>
-          </button>
-          <button
-            type="button"
-            aria-pressed={subTab === 'skills'}
-            disabled={drawerOpen}
-            aria-label={`${t('libSkillTab')} (${library.skillAssets.length})`}
-            onClick={() => onSelectSubTab('skills')}
-          >
-            {t('libSkillTab')} <span>{library.skillAssets.length}</span>
-          </button>
-        </nav>
-
-        <div className={ui.actions}>
-          {subTab === 'mcp' ? (
-            <button
-              type="button"
-              className={ui.primary}
-              disabled={drawerOpen}
-              onClick={() => {
-                setError('')
-                setMcpDrawer({})
-              }}
-            >
-              + {t('libNewMcpBtn')}
-            </button>
-          ) : (
-            <button
-              type="button"
-              className={ui.primary}
-              disabled={drawerOpen}
-              onClick={() => {
-                setError('')
-                setSkillDrawer({})
-              }}
-            >
-              + {t('libNewSkillBtn')}
-            </button>
-          )}
+  function catalog() {
+    const defaults = [...presets, undefined].filter(preset =>
+      [preset?.name ?? t('libCustom'), preset ? t(preset.description) : t('libCustomHint')]
+        .join(' ').toLowerCase().includes(query.trim().toLowerCase()))
+    const rows = isMcp ? visibleMcps : visibleSkills
+    return <>
+      <div className={libCss.head}>
+        <h1>{t('tabLibrary')}</h1>
+        <div className={libCss.tools}>
+          <label className={libCss.search}><Icon name="search" /><input type="search" aria-label={t('libSearchPlaceholder')}
+            placeholder={t('libSearchPlaceholder')} value={query} onChange={e => setQuery(e.target.value)} /></label>
+          <button type="button" aria-label={t('refresh')} disabled={loading} onClick={() => {
+            setLoading(true)
+            setError('')
+            void loadLibrary()
+          }}><Icon name="refresh" /></button>
+          {isMcp ? <SkillMenu label={t('libAdd')} trigger={<>{t('libAdd')}<Icon name="down" /></>} alignEnd>
+            <button type="button" onClick={() => navigate({ editing: true })}><Icon name="plug" />{t('libCustom')}</button>
+            <button type="button" onClick={newSkill}><Icon name="blocks" />{t('libNewSkillBtn')}</button>
+          </SkillMenu> : <button type="button" className={libCss.primary} onClick={newSkill}><Icon name="plus" />{t('libNewSkillBtn')}</button>}
         </div>
       </div>
+      <nav className={libCss.tabs} aria-label={t('libHeading')}>
+        {(['mcp','skills'] as const).map(tab => {
+          const label = t(tab === 'mcp' ? 'libMcpTab' : 'libSkillTab')
+          const count = tab === 'mcp' ? library.mcpAssets.length : library.skillAssets.length
+          return <button type="button" key={tab} aria-pressed={tab === subTab} aria-label={label + ' (' + count + ')'}
+            onClick={() => onSelectSubTab(tab)}>{label}</button>
+        })}
+      </nav>
+      {isMcp && !!defaults.length && <section className={libCss.section}>
+        <h3>{t('libFeatured')}</h3>
+        <div className={libCss.grid}>{defaults.map(preset => {
+          const existing = preset && library.mcpAssets.find(a => a.presetKey === preset.key)
+          const title = preset?.name ?? t('libCustom')
+          return <button key={title} type="button" className={libCss.entry}
+            disabled={loading} aria-label={existing ? title : t('libAdd') + ' ' + title}
+            onClick={() => navigate(existing ? { asset: existing, editing: false } : { preset, editing: true })}>
+            <McpLogo preset={preset} />
+            <span className={libCss.meta}><strong>{title}</strong><small>{preset ? t(preset.description) : t('libCustomHint')}</small></span>
+            <Icon name={existing ? 'check' : 'plus'} />
+          </button>
+        })}</div>
+      </section>}
+      <section className={libCss.section}>
+        <h3>{t(isMcp ? 'libMyMcps' : 'libMySkills')}</h3>
+        {loading ? <p className={ui.sub}>{t('mgLoading')}</p> : !rows.length ?
+          <p className={ui.sub}>{t(query.trim() ? 'libNoMatches' : 'libEmpty')}</p> :
+          <div className={libCss.grid}>{rows.map(item => {
+            const count = linkedMembersFor(isMcp ? 'mcp' : 'skill', item.id).length
+            const num = 'serverKey' in item ? accountsFor(item).length : 0
+            return <button key={item.id} type="button" className={libCss.entry} onClick={() => navigate({ asset: item, editing: false })}>
+              <AssetIcon asset={item} />
+              <span className={libCss.meta}><strong>{item.name}</strong>
+                {'files' in item && item.description && <small>{item.description}</small>}
+                <small>{'files' in item ? t('skillCount', { count: item.files.length + 1 }) :
+                  num ? t('libAccountCount', { count: num }) : t('libNoAccount')} · {t('libBoundMembers', { count })}</small>
+                {'serverKey' in item && mcpStatus?.servers[item.id]?.state !== 'ready' && renderMcpStatusBadge(mcpStatus?.servers[item.id], item.id)}
+              </span>
+              <Icon name="right" />
+            </button>
+          })}</div>}
+      </section>
+    </>
+  }
 
-      <div className={ui.split}>
-        <section
-          className={ui.directory}
-          aria-label={subTab === 'mcp' ? t('libMcpTab') : t('libSkillTab')}
-        >
-          <label className={ui.search}>
-            <Icon name="search" />
-            <input
-              type="search"
-              aria-label={t('libSearchPlaceholder')}
-              placeholder={t('libSearchPlaceholder')}
-              value={query}
-              onChange={e => setQuery(e.target.value)}
-            />
-          </label>
-
-          <div className={ui.list}>
-            {loading ? (
-              <p className={ui.empty}>{t('mgLoading')}</p>
-            ) : subTab === 'mcp' ? (
-              visibleMcps.length === 0 ? (
-                <p className={ui.empty}>{library.mcpAssets.length === 0 ? t('libEmpty') : t('libNoMatches')}</p>
-              ) : (
-                visibleMcps.map(asset => {
-                  const linked = linkedMembersFor('mcp', asset.id).length
-                  const preset = asset.presetKey ? presets.find(p => p.key === asset.presetKey) : undefined
-                  return (
-                    <button
-                      key={asset.id}
-                      type="button"
-                      className={ui.pick}
-                      aria-pressed={selectedMcp?.id === asset.id}
-                      onClick={() => setSelectedMcpId(asset.id)}
-                    >
-                      <McpLogo preset={preset} />
-                      <div className={ui.info}>
-                        <div className={ui.between}>
-                          <strong className={ui.ellipsis}>{asset.name}</strong>
-                          <span className={ui.tag}>{asset.config.transport}</span>
-                        </div>
-                        <div className={ui.facts}>
-                          <span className={ui.ellipsis}>{asset.id} → {asset.serverKey}</span>
-                          <span>{t('libBoundMembers', { count: linked })}</span>
-                        </div>
-                      </div>
-                    </button>
-                  )
-                })
-              )
-            ) : visibleSkills.length === 0 ? (
-              <p className={ui.empty}>{library.skillAssets.length === 0 ? t('libEmpty') : t('libNoMatches')}</p>
-            ) : (
-              visibleSkills.map(asset => {
-                const linked = linkedMembersFor('skill', asset.id).length
-                return (
-                  <button
-                    key={asset.id}
-                    type="button"
-                    className={ui.pick}
-                    aria-pressed={selectedSkill?.id === asset.id}
-                    onClick={() => setSelectedSkillId(asset.id)}
-                  >
-                    <span className={ui.letter} data-tone="violet">
-                      <Icon name="blocks" />
-                    </span>
-                    <div className={ui.info}>
-                      <div className={ui.between}>
-                        <strong className={ui.ellipsis}>{asset.name}</strong>
-                        <span className={ui.tag}>{t('skillCount', { count: asset.files.length + 1 })}</span>
-                      </div>
-                      <div className={ui.facts}>
-                        <span className={ui.ellipsis}>{asset.id}</span>
-                        <span>{t('libBoundMembers', { count: linked })}</span>
-                      </div>
-                    </div>
-                  </button>
-                )
-              })
-            )}
+  function detail(item: LibraryMcpAsset | LibrarySkillAsset) {
+    return <>
+      <div className={libCss.head}>
+        <div className={libCss.hero}><AssetIcon asset={item} />
+          <div className={libCss.meta}><h2>{item.name}</h2><small>{item.description || item.id}</small></div>
+        </div>
+        <div className={ui.actions}>
+          {mcp && st?.canPrepare && api.prepareMcpCache && <button type="button" disabled={!!preparingId}
+            onClick={() => void handlePrepareCache(mcp.id, cached)}>
+            {t(preparingId ? 'mcpStatusPreparing' : cached ? 'mcpUpdateCache' : 'mcpPreinstall')}
+          </button>}
+          <button type="button" className={libCss.primary} onClick={() => navigate({ asset: item, editing: true })}>
+            <Icon name="pencil" />{t('rolesEditBtn')}
+          </button>
+        </div>
+      </div>
+      {mcp && <>
+        <div className={libCss.groupTitle}><h3>{t('libConnection')}</h3>{renderMcpStatusBadge(st, mcp.id)}</div>
+        <p className={ui.sub}>{mcp.serverKey} · {mcp.config.transport} · {mcp.config.url || mcp.config.command}</p>
+        <details><summary>mcp.json</summary><pre>{JSON.stringify(mcp.config, null, 2)}</pre></details>
+        <div className={libCss.groupTitle}><h3>{t('libAccounts')} {accounts.length || ''}</h3></div>
+        {!accounts.length && <p className={ui.sub}>{t('libNoAccount')}</p>}
+        {accounts.map(a => <div className={libCss.accountRow} key={a.id}>
+          <Icon name="lock" />
+          <div className={libCss.meta}><strong>{a.name}</strong>
+            {a.slots.map(slot => <small key={slot.secretId}>{a.login && a.login + ' · '}
+              {mcp.unavailableAccountIds?.includes(a.id) ? t('libSecretNotConfiguredNoEnv') :
+                slot.configured ? t('libSecretConfigured', { hint: slot.maskedHint ?? '••••' }) :
+                slot.fallbackEnvVar ? t('libSecretNotConfigured', { env: slot.fallbackEnvVar }) : t('libSecretNotConfiguredNoEnv')}
+            </small>)}
           </div>
-        </section>
+          <span className={ui.sub}>{t('libBoundMembers', { count: linked.filter(r => boundAccountId(r.member.libraryBindings, mcp.id) === a.id).length })}</span>
+        </div>)}
+      </>}
+      {skill && <SkillPreview skill={skill} api={api} />}
+      <div className={libCss.groupTitle}>
+        <h3>{t('libMembers')} {linked.length}</h3>
+        <span className={libCss.flex}><Icon name="lock" />{t('libReadOnly')}</span>
+      </div>
+      {!linked.length && <p className={ui.sub}>{t('libNoMembers')}</p>}
+      {linked.map(({ member, teamName }, i) => <div className={libCss.accountRow} key={member.id}>
+        <MemberAvatar avatarId={resolveMemberAvatarId(member, i)} runtime={member.runtime} size={38} />
+        <div className={libCss.meta}><strong>{member.displayName || member.handle}</strong><small>@{member.handle} · {teamName}</small></div>
+        {mcp && <span className={ui.sub}>{accountFor(mcp, member.libraryBindings)?.name}</span>}
+      </div>)}
+      <div className={libCss.groupTitle}>
+        {confirmDelete ? <>
+          <span>{t(mcp ? 'libDeleteMcpConfirm' : 'libDeleteSkillConfirm', { name: item.name })}</span>
+          <button type="button" onClick={() => setConfirmDelete(false)} disabled={deleting}>{t('cancel')}</button>
+          <button type="button" className={libCss.danger} onClick={() => void remove()} disabled={deleting}>{t('rolesDeleteBtn')}</button>
+        </> : <>
+          <span className={ui.sub}>{linked.length ? t('libDeleteInUseHint') : ''}</span>
+          <button type="button" className={libCss.danger} disabled={!!linked.length} onClick={() => setConfirmDelete(true)}>
+            <Icon name="trash" />{t('rolesDeleteBtn')}
+          </button>
+        </>}
+      </div>
+    </>
+  }
 
-        <aside className={ui.detail}>
-          {error && <p className={ui.error} role="alert">{error}</p>}
-          {subTab === 'mcp' ? (
-            !selectedMcp ? (
-              <p className={ui.empty}>{t('libEmpty')}</p>
-            ) : (() => {
-              const asset = selectedMcp
-              const linked = linkedMembersFor('mcp', asset.id)
-              const preset = asset.presetKey ? presets.find(p => p.key === asset.presetKey) : undefined
-              const st = mcpStatus?.servers[asset.id]
-              const isCachedNpx = st?.source === 'global' || st?.source === 'npx-cache' || st?.source === 'managed-cache'
-              const slot = asset.secretSlots?.[0]
-              return (
-                <>
-                  <div className={`${ui.between} ${ui.hero}`}>
-                    <div className={ui.identity}>
-                      <McpLogo preset={preset} />
-                      <div>
-                        <h2>{asset.name}</h2>
-                        <span className={ui.sub}>
-                          <code>{asset.id}</code> · serverKey: <code>{asset.serverKey}</code> · hash <code>{asset.contentHash}</code>
-                        </span>
-                      </div>
-                    </div>
-                    <div className={ui.actions}>
-                      {st?.canPrepare && api.prepareMcpCache && (
-                        <button
-                          type="button"
-                          className={ui.accent}
-                          disabled={preparingId !== null}
-                          onClick={() => void handlePrepareCache(asset.id, isCachedNpx)}
-                        >
-                          {preparingId === asset.id
-                            ? t('mcpStatusPreparing')
-                            : t(isCachedNpx ? 'mcpUpdateCache' : 'mcpPreinstall')}
-                        </button>
-                      )}
-                      <button type="button" className={ui.accent} onClick={() => setMcpDrawer({ asset })}>
-                        <Icon name="pencil" />
-                        {t('rolesEditBtn')}
-                      </button>
-                      <button
-                        type="button"
-                        className={ui.danger}
-                        disabled={linked.length > 0}
-                        title={linked.length > 0 ? t('libDeleteInUseHint') : undefined}
-                        onClick={() => setConfirmDelete({ kind: 'mcp', asset })}
-                      >
-                        {t('rolesDeleteBtn')}
-                      </button>
-                    </div>
-                  </div>
-
-                  {asset.description && <p>{asset.description}</p>}
-
-                  <div className={ui.wrap} style={{ marginBottom: 14 }}>
-                    {renderMcpStatusBadge(st, asset.id)}
-                    {slot && (
-                      <span className={libCss.badge} data-tone={slot.configured ? 'ok' : 'warn'}>
-                        {slot.configured
-                          ? t('libSecretConfigured', { hint: slot.maskedHint ?? '••••' })
-                          : slot.fallbackEnvVar
-                            ? t('libSecretNotConfigured', { env: slot.fallbackEnvVar })
-                            : t('libSecretNotConfiguredNoEnv')}
-                      </span>
-                    )}
-                  </div>
-
-                  <dl className={ui.props}>
-                    <dt>{t('mgTransport')}</dt>
-                    <dd><code>{asset.config.transport}</code></dd>
-                    <dt>{t('libServerKeyLabel')}</dt>
-                    <dd><code>{asset.serverKey}</code></dd>
-                    {asset.config.transport === 'stdio' ? (
-                      <>
-                        <dt>{t('mgCommand')}</dt>
-                        <dd><code>{[asset.config.command, ...(asset.config.args ?? [])].join(' ')}</code></dd>
-                      </>
-                    ) : (
-                      <>
-                        <dt>URL</dt>
-                        <dd><code>{asset.config.url}</code></dd>
-                      </>
-                    )}
-                    <dt>{t('mgLinked')}</dt>
-                    <dd>
-                      {linked.length === 0 ? (
-                        '0'
-                      ) : (
-                        <div className={ui.wrap}>
-                          {linked.map(({ teamName, member }) => (
-                            <span key={`${teamName}:${member.id}`} className={ui.tag}>
-                              @{member.handle} ({member.displayName} · {teamName})
-                            </span>
-                          ))}
-                        </div>
-                      )}
-                    </dd>
-                  </dl>
-                </>
-              )
-            })()
-          ) : !selectedSkill ? (
-            <p className={ui.empty}>{t('libEmpty')}</p>
-          ) : (() => {
-            const asset = selectedSkill
-            const linked = linkedMembersFor('skill', asset.id)
-            return (
-              <>
-                <div className={`${ui.between} ${ui.hero}`}>
-                  <div className={ui.identity}>
-                    <span className={ui.letter} data-tone="violet">
-                      <Icon name="blocks" />
-                    </span>
-                    <div>
-                      <h2>{asset.name}</h2>
-                      <span className={ui.sub}>
-                        <code>{asset.id}</code> · {t('skillCount', { count: asset.files.length + 1 })} · hash <code>{asset.contentHash}</code>
-                      </span>
-                    </div>
-                  </div>
-                  <div className={ui.actions}>
-                    <button type="button" className={ui.accent} onClick={() => setSkillDrawer({ asset })}>
-                      <Icon name="pencil" />
-                      {t('rolesEditBtn')}
-                    </button>
-                    <button
-                      type="button"
-                      className={ui.danger}
-                      disabled={linked.length > 0}
-                      title={linked.length > 0 ? t('libDeleteInUseHint') : undefined}
-                      onClick={() => setConfirmDelete({ kind: 'skill', asset })}
-                    >
-                      {t('rolesDeleteBtn')}
-                    </button>
-                  </div>
-                </div>
-
-                {asset.description && <p>{asset.description}</p>}
-
-                <section className={ui.section}>
-                  <h3>{t('skillFilesHeading')} · {asset.files.length + 1}</h3>
-                  <div className={libCss.skillPreviewList} style={{ marginTop: 10 }}>
-                    <span className={libCss.skillFileChip}>SKILL.md</span>
-                    {asset.files.map(f => (
-                      <span key={f.relativePath} className={libCss.skillFileChip}>
-                        {f.relativePath}
-                      </span>
-                    ))}
-                  </div>
-                </section>
-
-                <dl className={ui.props}>
-                  <dt>{t('mgLinked')}</dt>
-                  <dd>
-                    {linked.length === 0 ? (
-                      '0'
-                    ) : (
-                      <div className={ui.wrap}>
-                        {linked.map(({ teamName, member }) => (
-                          <span key={`${teamName}:${member.id}`} className={ui.tag}>
-                            @{member.handle} ({member.displayName} · {teamName})
-                          </span>
-                        ))}
-                      </div>
-                    )}
-                  </dd>
-                </dl>
-
-                <h3>SKILL.md</h3>
-                <pre>{asset.content}</pre>
-              </>
-            )
-          })()}
-        </aside>
-
-        {mcpDrawer && (
-          <LibraryMcpDrawer
-            asset={mcpDrawer.asset}
-            existingIds={library.mcpAssets.map(a => a.id)}
-            api={api}
-            onClose={() => setMcpDrawer(null)}
-            onSaved={saved => {
-              setMcpDrawer(null)
-              setSelectedMcpId(saved.id)
-              void loadLibrary()
-              void onRefreshAll()
-            }}
-          />
-        )}
-
-        {skillDrawer && (
-          <LibrarySkillDrawer
-            asset={skillDrawer.asset}
-            existingIds={library.skillAssets.map(a => a.id)}
-            api={api}
-            onClose={() => setSkillDrawer(null)}
-            onSaved={saved => {
-              setSkillDrawer(null)
-              setSelectedSkillId(saved.id)
-              void loadLibrary()
-              void onRefreshAll()
-            }}
-          />
-        )}
-
-        {confirmDelete && (
-          <SkillDialog
-            title={t('rolesDeleteBtn')}
-            submit={t('rolesDeleteBtn')}
-            danger
-            onCancel={() => setConfirmDelete(null)}
-            onSubmit={() => void handleDeleteConfirmed()}
-          >
-            <p>
-              {confirmDelete.kind === 'mcp'
-                ? t('libDeleteMcpConfirm', { name: confirmDelete.asset.name })
-                : t('libDeleteSkillConfirm', { name: confirmDelete.asset.name })}
-            </p>
-          </SkillDialog>
-        )}
+  const editorProps = { api, onClose: () => back('detail'), onSaved: afterSave, onDirty: () => setDirty(true) }
+  return <div className={styles.shell + ' ' + ui.management}>
+    <div ref={scroll} className={libCss.scroll} key={view?.editing ? 'editor' : asset ? 'detail' : 'list'}>
+      <div className={libCss.page}>
+        {view && <nav className={libCss.trail}>
+          <button type="button" aria-label={t('sidebarBackToDsh') + ' · ' + t('tabLibrary')} onClick={() => back('list')}><Icon name="back" />{t('tabLibrary')}</button>
+          <Icon name="right" />{t(isMcp ? 'libMcpTab' : 'libSkillTab')}<Icon name="right" />
+          {view.editing ? t(asset ? 'rolesEditBtn' : isMcp ? 'libNewMcpBtn' : 'libNewSkillBtn') : asset?.name}
+        </nav>}
+        {discard && <div className={libCss.prompt}>
+          {t('libChanges')}
+          <button type="button" onClick={() => setDiscard(null)}>{t('cancel')}</button>
+          <button type="button" className={libCss.danger} onClick={() => back(discard, true)}>{t('libDiscard')}</button>
+        </div>}
+        {error && <div role="alert" className={ui.error}>{error}</div>}
+        {!view ? catalog() : view.editing ? isMcp ?
+          <LibraryMcpEditor {...editorProps} asset={mcp} existingIds={library.mcpAssets.map(a => a.id)}
+            linked={linked.map(row => row.member)}
+            preset={view.preset ?? presets.find(p => p.key === mcp?.presetKey)} /> :
+          <LibrarySkillEditor {...editorProps} asset={skill} existingIds={library.skillAssets.map(a => a.id)} /> :
+          asset && detail(asset)}
       </div>
     </div>
-  )
+  </div>
+}
+
+function AssetIcon({ asset }: { asset: LibrarySkillAsset | LibraryMcpAsset }) {
+  return 'files' in asset ? <span className={libCss.skillIcon}><Icon name="blocks" /></span> :
+    <McpLogo preset={presets.find(p => p.key === asset.presetKey)} />
+}
+
+function SkillPreview({ skill, api }: { skill: LibrarySkillAsset; api: TeamCraftClientApi }) {
+  const { t } = useI18n()
+  const paths = skill.files.map(f => f.relativePath)
+  const [active, setActive] = useState(ENTRY)
+  const [text, setText] = useState<string>()
+  const [error, setError] = useState('')
+  const file = skill.files.find(f => f.relativePath === active)
+  const binary = file && (!file.isText || file.sizeBytes > CLIENT_SKILL_MAX_INLINE_EDIT_BYTES)
+  useEffect(() => {
+    if (active === ENTRY || binary || !api.readLibrarySkillFile) return
+    let stale = false
+    void api.readLibrarySkillFile({ assetId: skill.id, relativePath: active })
+      .then(result => { if (!stale) setText(result.content) })
+      .catch(err => { if (!stale) setError(String(err)) })
+    return () => { stale = true }
+  }, [api, active, skill.id, binary])
+  return <>
+    <p className={ui.sub}>{skill.id} · {t('skillCount', { count: paths.length + 1 })} · hash {skill.contentHash}</p>
+    <div className={libCss.preview}>
+      <SkillWorkspace active={active} paths={paths} skillName={skill.id} folders={folderPaths(paths)} modified={new Set()}
+        onSelect={path => { if (path !== active) { setText(undefined); setError(''); setActive(path) } }}>
+        {binary ? <p className={ui.sub}>{t('skillBinaryFileHint', { size: formatBytes(file.sizeBytes) })}</p> :
+          active === ENTRY || text !== undefined ? <SkillText path={active} modified={false} text={active === ENTRY ? skill.content : text!} /> :
+            <p className={ui.sub}>{error || t(api.readLibrarySkillFile ? 'mgLoading' : 'skillReadError')}</p>}
+      </SkillWorkspace>
+    </div>
+  </>
 }

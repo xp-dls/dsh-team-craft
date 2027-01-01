@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { assertInsideRoot, memberDirName, validateRolePackConfig } from '@magic-agents/dsh-team-craft/shared'
-import { LibraryStore, McpRuntimeManager, parseNpxPackageInvocation, resolveMcpSecrets, RolePackStore, WorktreeManager } from '@magic-agents/dsh-team-craft/host'
+import { TeamCraftEngine, LibraryStore, McpRuntimeManager, parseNpxPackageInvocation, resolveMcpSecrets, RolePackStore, SecretVault, WorktreeManager } from '@magic-agents/dsh-team-craft/host'
 
 const tempDirs: string[] = []
 
@@ -661,6 +661,19 @@ budget:
     const rawAssetsJson = await readFile(store.mcpAssetsFile, 'utf8')
     expect(rawAssetsJson).not.toContain('ghp_work_secret_9988')
     expect(rawAssetsJson).not.toContain('ghp_personal_secret_1122')
+    const rawSecretsJson = await readFile(store.secretsFile, 'utf8')
+    expect(rawSecretsJson).not.toContain('ghp_work_secret_9988')
+    expect(rawSecretsJson).not.toContain('ghp_personal_secret_1122')
+    const parsedVault = JSON.parse(rawSecretsJson) as { version?: number; scheme?: string; wrappedKey?: string }
+    expect(parsedVault.version).toBe(2)
+    if (process.platform === 'win32') {
+      expect(parsedVault.scheme).toBe('dpapi-aes256gcm')
+      expect(typeof parsedVault.wrappedKey).toBe('string')
+    }
+    // Cold-start instance must decrypt the encrypted vault from disk via OS backend
+    const coldStore = new LibraryStore(libRoot)
+    const coldResolved = await coldStore.resolveMcpAssetForRuntime('github-work', () => undefined)
+    expect(coldResolved?.config.headers?.Authorization).toBe('Bearer ghp_work_secret_9988')
 
     // Runtime resolution injects the right per-account token in memory
     const resolvedWork = await store.resolveMcpAssetForRuntime('github-work', () => undefined)
@@ -717,5 +730,190 @@ budget:
     const snap = await store.getSnapshot()
     expect(snap.mcpAssets.map(a => a.id)).toEqual(['github-work'])
     expect(snap.skillAssets).toEqual([])
+  })
+
+  it('keeps account bindings through asset renames and protects active references', async () => {
+    const engine = new TeamCraftEngine({
+      dataDir: await makeTempDir('tc-account-host-'),
+      bundledRolesDir: resolve(import.meta.dirname, '..', 'roles'),
+      bridgeScriptPath: resolve(import.meta.dirname, '..', 'packages/bridge/src/cli.ts'),
+      adapters: {},
+    })
+    await engine.start()
+    try {
+      const team = await engine.initTeam({
+        workspaceId: 'account-test', name: 'Accounts', workMode: 'office', workspacePath: await makeTempDir('tc-account-ws-'),
+      })
+      const asset = {
+        id: 'repo', name: 'Repo', serverKey: 'repo',
+        config: { transport: 'http' as const, url: 'https://example.org/mcp' },
+        secretSlots: ['dev', 'qa'].map(id => ({
+          accountId: id, accountName: id, accountLogin: id, secretId: 'repo:' + id, target: 'header' as const,
+          fieldName: 'Authorization', prefix: 'Bearer ',
+        })),
+      }
+      await engine.saveLibraryMcpAsset({ ...asset, mode: 'create', secretValues: { 'repo:dev': 'dev-token', 'repo:qa': 'qa-token' } })
+      const base = { teamId: team.id, roleId: 'senior-developer', roleScope: 'global' as const, runtime: 'dsh' as const, handle: 'tester' }
+      const libraryBindings = { mcpAssetIds: ['repo'], skillAssetIds: [] }
+      await expect(engine.addMember({ ...base, libraryBindings })).rejects.toThrow(/account/)
+      const member = await engine.addMember({ ...base, libraryBindings: { ...libraryBindings, mcpAccountIds: { repo: 'dev' } } })
+      const ref = { teamId: team.id, memberId: member.id }
+      await engine.setMemberState({ ...ref, state: 'paused' })
+      const updated = await engine.updateMember({ ...ref, libraryBindings: { ...libraryBindings, mcpAccountIds: { repo: 'qa' } } })
+      expect(updated.libraryBindings?.mcpAccountIds).toEqual({ repo: 'qa' })
+      await expect(engine.saveLibraryMcpAsset({ ...asset, mode: 'edit', secretSlots: asset.secretSlots.slice(0, 1) })).rejects.toThrow(/bound/)
+      await engine.saveLibraryMcpAsset({ ...asset, sourceId: 'repo', id: 'renamed', mode: 'edit' })
+      const saved = engine.store.listMembers(team.id).find(m => m.id === member.id)!
+      expect(saved.libraryBindings?.mcpAccountIds).toEqual({ renamed: 'qa' })
+      expect(JSON.stringify(saved)).not.toContain('qa-token')
+      await expect(engine.deleteLibraryMcpAsset('renamed')).rejects.toThrow(/still used/)
+
+      // Updating an unrelated skill binding must not fail when an env-backed account is temporarily unavailable,
+      // and uppercase mcpAccountIds keys must normalize cleanly.
+      const envAsset = await engine.saveLibraryMcpAsset({
+        id: 'env-only',
+        name: 'Env Only',
+        serverKey: 'env-only',
+        config: { transport: 'http', url: 'https://env-only.example.org/mcp' },
+        secretSlots: [{
+          accountId: 'a1', accountName: 'CI', accountLogin: 'ci-bot', secretId: 'env-only:a1',
+          target: 'header', fieldName: 'Authorization', prefix: 'Bearer ', fallbackEnvVar: 'MISSING_CI_TOKEN_FOR_TEST',
+        }],
+        mode: 'create',
+      })
+      expect(envAsset.unavailableAccountIds).toEqual(['a1'])
+      await engine.saveLibrarySkillAsset({
+        id: 'extra-skill',
+        content: '---\nname: extra-skill\ndescription: Extra\n---\n# Body\n',
+        mode: 'create',
+      })
+      const envMember = await engine.addMember({
+        ...base,
+        handle: 'env-tester',
+        libraryBindings: { mcpAssetIds: ['ENV-ONLY'], mcpAccountIds: { 'ENV-ONLY': 'a1' }, skillAssetIds: [] },
+      })
+      expect(envMember.libraryBindings?.mcpAccountIds).toEqual({ 'env-only': 'a1' })
+      await engine.setMemberState({ teamId: team.id, memberId: envMember.id, state: 'paused' })
+      const withSkill = await engine.updateMember({
+        teamId: team.id,
+        memberId: envMember.id,
+        libraryBindings: { mcpAssetIds: ['env-only'], mcpAccountIds: { 'ENV-ONLY': 'a1' }, skillAssetIds: ['extra-skill'] },
+      })
+      expect(withSkill.libraryBindings?.skillAssetIds).toEqual(['extra-skill'])
+      expect(withSkill.libraryBindings?.mcpAccountIds).toEqual({ 'env-only': 'a1' })
+    } finally {
+      await engine.stop()
+    }
+  })
+
+  it('resolves only the selected account of a shared MCP and rejects invalid vault references', async () => {
+    const store = new LibraryStore(await makeTempDir('tc-accounts-'))
+    const input = {
+      id: 'repo', name: 'Repo', serverKey: 'repo',
+      config: { transport: 'http', url: 'https://example.org/mcp' },
+      secretSlots: [
+        { accountId: 'work', accountName: 'Work', accountLogin: 'user-a', secretId: 'mcp:repo:work',
+          target: 'header', fieldName: 'Authorization', prefix: 'Bearer ' },
+        { accountId: 'qa', accountName: 'Review', accountLogin: 'user-b', secretId: 'mcp:repo:qa',
+          target: 'header', fieldName: 'Authorization', prefix: 'Bearer ', fallbackEnvVar: 'QA_KEY' },
+      ],
+    } as const
+    const asset = await store.saveMcpAsset({ ...input, mode: 'create', secretValues: { 'mcp:repo:work': 'work-credential' } })
+    const env = (key: string) => key === 'QA_KEY' ? 'review-credential' : undefined
+    expect(JSON.stringify(asset)).not.toContain('work-credential')
+    expect(await store.isMcpAssetAuthReady('repo', () => undefined)).toEqual({ ready: true })
+    expect(await store.isMcpAssetAuthReady('repo', () => undefined, 'qa')).toEqual({ ready: false, missingSlot: 'QA_KEY' })
+    await expect(store.saveMcpAsset({ ...input, mode: 'edit',
+      config: { ...input.config, headers: { Authorization: 'Bearer inline-test' } },
+    })).rejects.toThrow(/connected account/)
+    const work = await store.resolveMcpAssetForRuntime('repo', env, 'work')
+    expect(work?.config.headers).toEqual({ Authorization: 'Bearer work-credential' })
+    expect((await store.resolveMcpAssetForRuntime('repo', env, 'qa'))?.config.headers).toEqual({ Authorization: 'Bearer review-credential' })
+    await expect(store.resolveMcpAssetForRuntime('repo', env)).rejects.toThrow(/account/)
+    await expect(store.resolveMcpAssetForRuntime('repo', env, 'missing')).rejects.toThrow(/account/)
+    await expect(store.resolveMcpAssetForRuntime('repo', () => undefined, 'qa')).rejects.toThrow(/unavailable/)
+    await expect(store.saveMcpAsset({ ...input, id: 'second', mode: 'create' })).rejects.toThrow(/credential reference/)
+    await expect(store.saveMcpAsset({ ...input, mode: 'edit', secretValues: { other: 'not-allowed' } })).rejects.toThrow(/credential reference/)
+    await store.saveMcpAsset({ ...input, mode: 'edit', secretValues: { 'mcp:repo:qa': 'rotated-review' } })
+    expect((await store.resolveMcpAssetForRuntime('repo', env, 'work'))?.config).toEqual(work?.config)
+    expect((await store.resolveMcpAssetForRuntime('repo', env, 'qa'))?.config.headers).toEqual({ Authorization: 'Bearer rotated-review' })
+  })
+
+  it('encrypts secrets.json with AES-256-GCM envelope, auto-migrates legacy v1 plaintext, rejects tampering, and caches OS master keys', async () => {
+    // 1. Legacy v1 plaintext auto-migration (using real OS backend on current platform)
+    const dir = await makeTempDir('tc-vault-migrate-')
+    const secretsFile = join(dir, 'secrets.json')
+    await writeFile(
+      secretsFile,
+      JSON.stringify({ version: 1, secrets: { 'mcp:legacy': 'ghp_legacy_plain_1234' } }),
+      'utf8',
+    )
+    const vault = new SecretVault(secretsFile)
+    const migrated = await vault.read({ strict: true })
+    expect(migrated).toEqual({ 'mcp:legacy': 'ghp_legacy_plain_1234' })
+    const afterDisk = await readFile(secretsFile, 'utf8')
+    expect(afterDisk).not.toContain('ghp_legacy_plain_1234')
+    const afterJson = JSON.parse(afterDisk) as { version: number; scheme: string; ciphertext: string; iv: string; tag: string }
+    expect(afterJson.version).toBe(2)
+
+    // Cold read with fresh SecretVault instance decrypts identically
+    const coldVault = new SecretVault(secretsFile)
+    expect(await coldVault.read({ strict: true })).toEqual({ 'mcp:legacy': 'ghp_legacy_plain_1234' })
+
+    // 2. Tampering detection (GCM auth tag rejects modified ciphertext)
+    const tampered = { ...afterJson, ciphertext: Buffer.from('corrupted-payload').toString('base64') }
+    await writeFile(secretsFile, JSON.stringify(tampered), 'utf8')
+    await expect(new SecretVault(secretsFile).read({ strict: true })).rejects.toThrow()
+
+    // 3. macOS Keychain backend & in-memory master key caching (store/load called at most once per cold process)
+    const macDir = await makeTempDir('tc-vault-mac-')
+    const macKeychain = new Map<string, string>()
+    let storeCalls = 0
+    let loadCalls = 0
+    const macBackend = {
+      keychainStore: async (keyId: string, keyBase64: string) => {
+        storeCalls += 1
+        macKeychain.set(keyId, keyBase64)
+      },
+      keychainLoad: async (keyId: string) => {
+        loadCalls += 1
+        const hit = macKeychain.get(keyId)
+        if (!hit) throw new Error('not found')
+        return hit
+      },
+    }
+    const macVault = new SecretVault(join(macDir, 'secrets.json'), { platform: 'darwin', backend: macBackend })
+    await macVault.write({ 'mcp:a': 'secret-one' })
+    await macVault.write({ 'mcp:a': 'secret-two', 'mcp:b': 'secret-three' })
+    expect(await macVault.read({ strict: true })).toEqual({ 'mcp:a': 'secret-two', 'mcp:b': 'secret-three' })
+    expect(storeCalls).toBe(1)
+    expect(loadCalls).toBe(0)
+    const macDisk = JSON.parse(await readFile(join(macDir, 'secrets.json'), 'utf8')) as { scheme: string; keyId: string }
+    expect(macDisk.scheme).toBe('keychain-aes256gcm')
+    expect(macKeychain.has(macDisk.keyId)).toBe(true)
+    const coldMacVault = new SecretVault(join(macDir, 'secrets.json'), { platform: 'darwin', backend: macBackend })
+    expect(await coldMacVault.read({ strict: true })).toEqual({ 'mcp:a': 'secret-two', 'mcp:b': 'secret-three' })
+    expect(await coldMacVault.read({ strict: true })).toEqual({ 'mcp:a': 'secret-two', 'mcp:b': 'secret-three' })
+    expect(loadCalls).toBe(1)
+
+    // 4. Headless Linux fallback when secret-tool is unavailable -> local-key-aes256gcm (secrets.json still encrypted)
+    const linuxDir = await makeTempDir('tc-vault-linux-')
+    const warnings: string[] = []
+    const linuxVault = new SecretVault(join(linuxDir, 'secrets.json'), {
+      platform: 'linux',
+      backend: {
+        libsecretStore: async () => {
+          throw new Error('D-Bus Secret Service unavailable')
+        },
+      },
+      onWarning: msg => warnings.push(msg),
+    })
+    await linuxVault.write({ 'mcp:ci': 'ci-super-secret' })
+    const linuxDisk = await readFile(join(linuxDir, 'secrets.json'), 'utf8')
+    expect(linuxDisk).not.toContain('ci-super-secret')
+    expect(JSON.parse(linuxDisk).scheme).toBe('local-key-aes256gcm')
+    expect(warnings.some(w => w.includes('secret-tool'))).toBe(true)
+    const coldLinuxVault = new SecretVault(join(linuxDir, 'secrets.json'), { platform: 'linux', onWarning: () => undefined })
+    expect(await coldLinuxVault.read({ strict: true })).toEqual({ 'mcp:ci': 'ci-super-secret' })
   })
 })

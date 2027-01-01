@@ -4738,12 +4738,20 @@ workspace:
     }
     const mcpCfg = buildClaudeMcpConfig(pptRole, bridgeSpec)
     const authEnv: Record<string, string> = {}
-    const githubConfig = buildClaudeMcpConfig({ ...pptRole, mcp: { mcpServers: { github: {
-      transport: 'http', url: 'https://api.githubcopilot.com/mcp/', headers: { Authorization: 'Bearer test-only' },
-    } } } }, bridgeSpec, authEnv)
+    const githubConfig = buildClaudeMcpConfig({ ...pptRole, mcp: { mcpServers: {
+      github: {
+        transport: 'http', url: 'https://api.githubcopilot.com/mcp/', headers: { Authorization: 'Bearer test-only' },
+      },
+      custom: {
+        transport: 'http', url: 'https://internal.example.org/mcp', headers: { 'X-API-Key': 'custom-secret-99', 'X-Workspace': 'alpha' },
+      },
+    } } }, bridgeSpec, authEnv)
     expect(JSON.stringify(githubConfig)).not.toContain('Bearer test-only')
+    expect(JSON.stringify(githubConfig)).not.toContain('custom-secret-99')
     expect(githubConfig.mcpServers.github?.headers).toEqual({ Authorization: '${TC_MCP_AUTH_0}' })
+    expect(githubConfig.mcpServers.custom?.headers).toEqual({ 'X-API-Key': '${TC_MCP_AUTH_1}', 'X-Workspace': 'alpha' })
     expect(authEnv.TC_MCP_AUTH_0).toBe('Bearer test-only')
+    expect(authEnv.TC_MCP_AUTH_1).toBe('custom-secret-99')
     expect(mcpCfg.mcpServers.team).toBeTruthy()
     expect((mcpCfg.mcpServers.team as { env?: Record<string, string> }).env?.TC_BRIDGE_TOKEN).toBe('tok-claude-test')
 
