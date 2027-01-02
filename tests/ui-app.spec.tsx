@@ -4188,17 +4188,27 @@ describe('TeamCraftApp Multi-Project Sidebar & Pages Web UI', () => {
     expect(screen.queryByRole('button', { name: 'Add Custom MCP' })).toBeNull()
     expect(screen.getByRole('searchbox', { name: 'Search MCP servers…' })).toBeTruthy()
 
-    // 3. Creating Playwright MCP triggers auto-preinstall -> tool discovery -> renders tools & descriptions
+    // 3. Clicking the featured Playwright MCP card body opens its setup page; going back and clicking "+" directly installs -> auto-preinstall -> tools
+    expect(screen.queryByRole('heading', { level: 3, name: 'Featured' })).toBeNull()
+    const pwCardTitle = await screen.findByText('Playwright MCP')
+    fireEvent.click(pwCardTitle)
+    expect(await screen.findByRole('button', { name: 'Create connection' })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Back · Asset Library' }))
+
     const addPw = await screen.findByRole('button', { name: 'Add Playwright MCP' })
     await waitFor(() => expect(addPw).toHaveProperty('disabled', false))
     fireEvent.click(addPw)
-    fireEvent.click(screen.getByRole('button', { name: 'Create connection' }))
 
     await waitFor(() => expect(prepareMcpCache).toHaveBeenCalledWith({ libraryAssetId: 'playwright', forceUpdate: false }))
     await waitFor(() => expect(inspectLibraryMcpTools).toHaveBeenCalledWith({ assetId: 'playwright', forceRefresh: false }))
     expect(await screen.findByText('browser_navigate')).toBeTruthy()
     expect(screen.getByText('Navigate to a URL in Playwright')).toBeTruthy()
     expect(screen.getByText('browser_snapshot')).toBeTruthy()
+
+    // Installed Playwright MCP appears only once (no duplicate preset card) when returning to catalog
+    fireEvent.click(screen.getByRole('button', { name: 'Back · Asset Library' }))
+    expect(screen.getAllByText('Playwright MCP')).toHaveLength(1)
+    fireEvent.click(screen.getByRole('button', { name: /Playwright MCP/ }))
 
     // 4. Verify section order (no Connected accounts for accountless MCP: Linked members -> Tools -> Connection)
     const sectionHeadings = Array.from(document.querySelectorAll('h3')).map(h => h.textContent?.trim())
@@ -4272,7 +4282,14 @@ describe('TeamCraftApp Multi-Project Sidebar & Pages Web UI', () => {
     expect(screen.queryByRole('button', { name: 'New Skill Asset' })).toBeNull()
     expect(screen.getByRole('searchbox', { name: 'Search skills…' })).toBeTruthy()
 
-    // Featured Archify preset card triggers npx install
+    // Clicking the Archify card body opens its preset detail page without installing; going back and clicking "+" triggers npx install directly
+    expect(screen.queryByRole('heading', { level: 3, name: 'Featured' })).toBeNull()
+    const archifyTitle = await screen.findByText('Archify')
+    fireEvent.click(archifyTitle)
+    expect(await screen.findByText('https://github.com/tt-a1i/archify')).toBeTruthy()
+    expect(installLibrarySkillPreset).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Back · Asset Library' }))
+
     const installBtn = await screen.findByRole('button', { name: 'Install via npx Archify' })
     await waitFor(() => expect(installBtn).toHaveProperty('disabled', false))
     fireEvent.click(installBtn)

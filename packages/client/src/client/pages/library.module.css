@@ -101,12 +101,23 @@
   border-color: var(--blue);
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--blue) 13%, transparent);
 }
-.tabTools {
+.tabBar {
   display: flex;
   align-items: center;
-  margin-top: 14px;
+  justify-content: space-between;
+  gap: 12px 16px;
+  margin: 14px 0 4px;
+  border-bottom: 1px solid var(--line);
 }
-.tabTools .search { width: min(320px, 100%); }
+.tabBar .tabs {
+  margin: 0;
+  border-bottom: 0;
+  gap: 20px;
+}
+.tabBar .search {
+  width: clamp(200px, 28cqw, 280px);
+  margin-bottom: 6px;
+}
 .search svg, .entry svg { flex: none; }
 .tools > button svg, .search svg { width: 16px; height: 16px; }
 .search input[type=search], .bindingBox .search input[type=search] {
@@ -146,7 +157,10 @@
 }
 .section { margin-top: 24px; }
 .grid { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); margin: 12px 0 0; gap: 10px 14px; }
+.catalogGrid { margin-top: 16px; }
 .page .grid .entry {
+  display: flex;
+  align-items: center;
   width: 100%;
   gap: 12px;
   padding: 12px 14px;
@@ -155,11 +169,32 @@
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: 10px;
+  transition: background .14s, border-color .14s, box-shadow .14s;
 }
-.page .grid .entry:enabled:hover {
+.page .grid .entry:enabled:hover,
+.page .grid .presetCard:hover {
   background: var(--tint);
   border-color: color-mix(in srgb, var(--blue) 32%, var(--line));
 }
+.page .grid .presetCard { cursor: pointer; }
+.page .grid .presetAction {
+  flex: none;
+  width: 32px;
+  height: 32px;
+  min-height: 32px;
+  padding: 0;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--blue) 30%, var(--line));
+  background: var(--active);
+  color: var(--blue);
+  box-shadow: 0 1px 2px #1544ad12;
+}
+.page .grid .presetAction:enabled:hover {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: #fff;
+}
+.page .grid .presetAction svg { width: 16px; height: 16px; stroke-width: 2.1; }
 .page .grid .entry > svg { width: 16px; height: 16px; color: var(--sub); }
 .page .grid .entry:enabled:hover > svg { color: var(--blue); }
 .entry > span:first-child, .hero > span:first-child {
@@ -293,7 +328,8 @@
 }
 @container (max-width: 610px) {
   .grid { grid-template-columns: minmax(0,1fr); gap: 8px; }
-  .tabTools .search { width: 100%; }
+  .tabBar { flex-wrap: wrap; }
+  .tabBar .search { width: 100%; }
   .section { margin-top: 20px; }
   .page h1 { font-size: 18px; }
   .page .grid .entry { padding: 10px 12px; }

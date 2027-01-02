@@ -66,6 +66,7 @@ export function LibraryPage({
   const [view, setView] = useState<{
     asset?: LibraryMcpAsset | LibrarySkillAsset
     preset?: typeof presets[number]
+    skillPreset?: typeof SKILL_PRESETS[number]
     editing: boolean
   } | null>(null)
   const scroll = React.useRef<HTMLDivElement>(null)
@@ -74,6 +75,7 @@ export function LibraryPage({
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [deleting, setDeleting] = useState(false)
   const [preparingId, setPreparingId] = useState<string | null>(null)
+  const [quickInstallingMcpKey, setQuickInstallingMcpKey] = useState<string | null>(null)
   const [installingSkillKey, setInstallingSkillKey] = useState<BuiltinSkillPresetKey | null>(null)
   const [toolCatalog, setToolCatalog] = useState<Record<string, McpToolCatalogEntry>>({})
   const [toolsLoadingId, setToolsLoadingId] = useState<string | null>(null)
@@ -173,6 +175,39 @@ export function LibraryPage({
       setError(err instanceof Error ? err.message : String(err))
     } finally {
       setPreparingId(null)
+    }
+  }
+
+  async function handleQuickInstallMcpPreset(preset: typeof presets[number]) {
+    if (preset.key === 'github') {
+      navigate({ preset, editing: true })
+      return
+    }
+    if (!api.saveLibraryMcpAsset || quickInstallingMcpKey) return
+    setQuickInstallingMcpKey(preset.key)
+    setError('')
+    try {
+      const taken = new Set(library.mcpAssets.map(a => a.id.toLowerCase()))
+      let id: string = preset.key
+      if (taken.has(id)) {
+        let n = 2
+        while (taken.has(`${preset.key}-${n}`)) n += 1
+        id = `${preset.key}-${n}`
+      }
+      const saved = await api.saveLibraryMcpAsset({
+        id,
+        name: preset.name,
+        description: t(preset.description),
+        presetKey: preset.key,
+        serverKey: preset.key,
+        config: preset.config,
+        mode: 'create',
+      })
+      afterSave(saved)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setQuickInstallingMcpKey(null)
     }
   }
 
@@ -312,13 +347,17 @@ export function LibraryPage({
   }
 
   function catalog() {
-    const defaults = presets.filter(preset =>
-      [preset.name, t(preset.description)]
-        .join(' ').toLowerCase().includes(query.trim().toLowerCase()))
-    const skillPresets = SKILL_PRESETS.filter(preset =>
-      [preset.name, preset.id, preset.repository, t('libSkillPresetArchifyDesc')]
-        .join(' ').toLowerCase().includes(query.trim().toLowerCase()))
+    const q = query.trim().toLowerCase()
+    const uninstalledMcps = presets.filter(preset =>
+      !library.mcpAssets.some(a => a.presetKey === preset.key) &&
+      [preset.name, preset.key, t(preset.description)].join(' ').toLowerCase().includes(q),
+    )
+    const uninstalledSkills = SKILL_PRESETS.filter(preset =>
+      !library.skillAssets.some(a => a.id === preset.id || a.installSource?.presetKey === preset.key) &&
+      [preset.name, preset.id, preset.repository, t('libSkillPresetArchifyDesc')].join(' ').toLowerCase().includes(q),
+    )
     const rows = isMcp ? visibleMcps : visibleSkills
+    const hasUninstalled = isMcp ? uninstalledMcps.length > 0 : uninstalledSkills.length > 0
     const searchPlaceholder = t(isMcp ? 'libSearchMcpPlaceholder' : 'libSearchSkillPlaceholder')
     return <>
       <div className={libCss.head}>
@@ -330,19 +369,15 @@ export function LibraryPage({
           </SkillMenu>
         </div>
       </div>
-      <nav className={libCss.tabs} aria-label={t('libHeading')}>
-        {(['mcp','skills'] as const).map(tab => {
-          const label = t(tab === 'mcp' ? 'libMcpTab' : 'libSkillTab')
-          const count = tab === 'mcp' ? library.mcpAssets.length : library.skillAssets.length
-          return <button type="button" key={tab} aria-pressed={tab === subTab} aria-label={label + ' (' + count + ')'}
-            onClick={() => onSelectSubTab(tab)}>{label}</button>
-        })}
-      </nav>
-      <div className={libCss.notice} role="note">
-        <Icon name="info" />
-        <span>{t(isMcp ? 'libMcpNotice' : 'libSkillNotice')}</span>
-      </div>
-      <div className={libCss.tabTools}>
+      <div className={libCss.tabBar}>
+        <nav className={libCss.tabs} aria-label={t('libHeading')}>
+          {(['mcp','skills'] as const).map(tab => {
+            const label = t(tab === 'mcp' ? 'libMcpTab' : 'libSkillTab')
+            const count = tab === 'mcp' ? library.mcpAssets.length : library.skillAssets.length
+            return <button type="button" key={tab} aria-pressed={tab === subTab} aria-label={label + ' (' + count + ')'}
+              onClick={() => onSelectSubTab(tab)}>{label}</button>
+          })}
+        </nav>
         <label className={libCss.search}>
           <Icon name="search" />
           <input
@@ -354,46 +389,14 @@ export function LibraryPage({
           />
         </label>
       </div>
-      {isMcp && !!defaults.length && <section className={libCss.section}>
-        <h3>{t('libFeatured')}</h3>
-        <div className={libCss.grid}>{defaults.map(preset => {
-          const existing = library.mcpAssets.find(a => a.presetKey === preset.key)
-          return <button key={preset.key} type="button" className={libCss.entry}
-            disabled={loading} aria-label={existing ? preset.name : t('libAdd') + ' ' + preset.name}
-            onClick={() => navigate(existing ? { asset: existing, editing: false } : { preset, editing: true })}>
-            <McpLogo preset={preset} />
-            <span className={libCss.meta}><strong>{preset.name}</strong><small>{t(preset.description)}</small></span>
-            <Icon name={existing ? 'check' : 'plus'} />
-          </button>
-        })}</div>
-      </section>}
-      {!isMcp && !!skillPresets.length && <section className={libCss.section}>
-        <h3>{t('libFeatured')}</h3>
-        <div className={libCss.grid}>{skillPresets.map(preset => {
-          const existing = library.skillAssets.find(a => a.id === preset.id || a.installSource?.presetKey === preset.key)
-          const busy = installingSkillKey === preset.key
-          const versionBadge = existing?.installSource?.version ? `v${existing.installSource.version}` : t('libSkillInstalledBadge')
-          return <button key={preset.key} type="button" className={libCss.entry}
-            disabled={loading || Boolean(installingSkillKey) || (!existing && !api.installLibrarySkillPreset)}
-            aria-label={existing ? preset.name : `${t('libSkillInstallNpx')} ${preset.name}`}
-            onClick={() => existing ? navigate({ asset: existing, editing: false }) : void handleInstallSkillPreset(preset.key, false)}>
-            <span className={libCss.skillIcon}><Icon name="layers" /></span>
-            <span className={libCss.meta}>
-              <strong>{preset.name}</strong>
-              <small>{t('libSkillPresetArchifyDesc')}</small>
-              <span className={libCss.badge} data-tone={busy ? 'info' : existing ? 'ok' : undefined}>
-                {busy ? t('libSkillInstalling') : existing ? versionBadge : t('libSkillInstallNpx')}
-              </span>
-            </span>
-            <Icon name={existing ? 'check' : 'plus'} />
-          </button>
-        })}</div>
-      </section>}
-      <section className={libCss.section}>
-        <h3>{t(isMcp ? 'libMyMcps' : 'libMySkills')}</h3>
-        {loading ? <p className={ui.sub}>{t('mgLoading')}</p> : !rows.length ?
-          <p className={ui.sub}>{t(query.trim() ? 'libNoMatches' : 'libEmpty')}</p> :
-          <div className={libCss.grid}>{rows.map(item => {
+      <div className={libCss.notice} role="note">
+        <Icon name="info" />
+        <span>{t(isMcp ? 'libMcpNotice' : 'libSkillNotice')}</span>
+      </div>
+      {loading ? <p className={ui.sub} style={{ marginTop: 16 }}>{t('mgLoading')}</p> :
+        !rows.length && !hasUninstalled ? <p className={ui.sub} style={{ marginTop: 16 }}>{t(q ? 'libNoMatches' : 'libEmpty')}</p> :
+        <div className={`${libCss.grid} ${libCss.catalogGrid}`}>
+          {rows.map(item => {
             const count = linkedMembersFor(isMcp ? 'mcp' : 'skill', item.id).length
             const num = 'serverKey' in item ? accountsFor(item).length : 0
             return <button key={item.id} type="button" className={libCss.entry} onClick={() => navigate({ asset: item, editing: false })}>
@@ -403,11 +406,94 @@ export function LibraryPage({
                 <small>{'files' in item ? t('skillCount', { count: item.files.length + 1 }) :
                   num ? t('libAccountCount', { count: num }) : t('libNoAccount')} · {t('libBoundMembers', { count })}</small>
                 {'serverKey' in item && mcpStatus?.servers[item.id]?.state !== 'ready' && renderMcpStatusBadge(mcpStatus?.servers[item.id], item.id)}
+                {'files' in item && item.installSource?.version && (
+                  <span className={libCss.badge} data-tone="ok">v{item.installSource.version}</span>
+                )}
               </span>
               <Icon name="right" />
             </button>
-          })}</div>}
-      </section>
+          })}
+          {isMcp && uninstalledMcps.map(preset => {
+            const busy = quickInstallingMcpKey === preset.key
+            return <div key={`preset:${preset.key}`} className={`${libCss.entry} ${libCss.presetCard}`}
+              onClick={() => navigate({ preset, editing: true })}>
+              <McpLogo preset={preset} />
+              <span className={libCss.meta}>
+                <strong>{preset.name}</strong>
+                <small>{t(preset.description)}</small>
+                <span className={libCss.badge} data-tone={busy ? 'info' : undefined}>
+                  {busy ? t('mcpStatusPreparing') : t('libFeatured')}
+                </span>
+              </span>
+              <button
+                type="button"
+                className={libCss.presetAction}
+                disabled={loading || Boolean(quickInstallingMcpKey) || (preset.key !== 'github' && !api.saveLibraryMcpAsset)}
+                aria-label={t('libAdd') + ' ' + preset.name}
+                title={t('libAdd') + ' ' + preset.name}
+                onClick={e => { e.stopPropagation(); void handleQuickInstallMcpPreset(preset) }}
+              >
+                <Icon name="plus" />
+              </button>
+            </div>
+          })}
+          {!isMcp && uninstalledSkills.map(preset => {
+            const busy = installingSkillKey === preset.key
+            return <div key={`skill-preset:${preset.key}`} className={`${libCss.entry} ${libCss.presetCard}`}
+              onClick={() => navigate({ skillPreset: preset, editing: false })}>
+              <span className={libCss.skillIcon}><Icon name="layers" /></span>
+              <span className={libCss.meta}>
+                <strong>{preset.name}</strong>
+                <small>{t('libSkillPresetArchifyDesc')}</small>
+                <span className={libCss.badge} data-tone={busy ? 'info' : undefined}>
+                  {busy ? t('libSkillInstalling') : t('libSkillInstallNpx')}
+                </span>
+              </span>
+              <button
+                type="button"
+                className={libCss.presetAction}
+                disabled={loading || Boolean(installingSkillKey) || !api.installLibrarySkillPreset}
+                aria-label={`${t('libSkillInstallNpx')} ${preset.name}`}
+                title={`${t('libSkillInstallNpx')} ${preset.name}`}
+                onClick={e => { e.stopPropagation(); void handleInstallSkillPreset(preset.key, false) }}
+              >
+                <Icon name="plus" />
+              </button>
+            </div>
+          })}
+        </div>}
+    </>
+  }
+
+  function skillPresetDetail(preset: typeof SKILL_PRESETS[number]) {
+    const busy = installingSkillKey === preset.key
+    return <>
+      <div className={libCss.head}>
+        <div className={libCss.hero}>
+          <span className={libCss.skillIcon}><Icon name="layers" /></span>
+          <div className={libCss.meta}>
+            <h2>{preset.name}</h2>
+            <small>{t('libSkillPresetArchifyDesc')}</small>
+            <span className={libCss.badge} data-tone={busy ? 'info' : undefined}>
+              {busy ? t('libSkillInstalling') : 'npx skills'}
+            </span>
+          </div>
+        </div>
+        <div className={ui.actions}>
+          <button
+            type="button"
+            className={libCss.primary}
+            disabled={Boolean(installingSkillKey) || !api.installLibrarySkillPreset}
+            onClick={() => void handleInstallSkillPreset(preset.key, false)}
+          >
+            <Icon name="plus" />
+            {t(busy ? 'libSkillInstalling' : 'libSkillInstallNpx')}
+          </button>
+        </div>
+      </div>
+      <div className={libCss.groupTitle}><h3>{t('libConnection')}</h3></div>
+      <p className={ui.sub}>{preset.repository}</p>
+      <pre>{`npx -y skills@latest add https://archify.si --skill ${preset.id}`}</pre>
     </>
   }
 
@@ -559,12 +645,12 @@ export function LibraryPage({
 
   const editorProps = { api, onClose: () => back('detail'), onSaved: afterSave, onDirty: () => setDirty(true) }
   return <div className={styles.shell + ' ' + ui.management}>
-    <div ref={scroll} className={libCss.scroll} key={view?.editing ? 'editor' : asset ? 'detail' : 'list'}>
+    <div ref={scroll} className={libCss.scroll} key={view?.editing ? 'editor' : asset || view?.skillPreset ? 'detail' : 'list'}>
       <div className={libCss.page}>
         {view && <nav className={libCss.trail}>
           <button type="button" aria-label={t('sidebarBackToDsh') + ' · ' + t('tabLibrary')} onClick={() => back('list')}><Icon name="back" />{t('tabLibrary')}</button>
           <Icon name="right" />{t(isMcp ? 'libMcpTab' : 'libSkillTab')}<Icon name="right" />
-          {view.editing ? t(asset ? 'rolesEditBtn' : isMcp ? 'libNewMcpBtn' : 'libNewSkillBtn') : asset?.name}
+          {view.editing ? t(asset ? 'rolesEditBtn' : isMcp ? 'libNewMcpBtn' : 'libNewSkillBtn') : (asset?.name ?? view.skillPreset?.name)}
         </nav>}
         {discard && <div className={libCss.prompt}>
           {t('libChanges')}
@@ -577,7 +663,7 @@ export function LibraryPage({
             linked={linked.map(row => row.member)}
             preset={view.preset ?? presets.find(p => p.key === mcp?.presetKey)} /> :
           <LibrarySkillEditor {...editorProps} asset={skill} existingIds={library.skillAssets.map(a => a.id)} /> :
-          asset && detail(asset)}
+          asset ? detail(asset) : view.skillPreset && skillPresetDetail(view.skillPreset)}
       </div>
     </div>
   </div>

@@ -1082,39 +1082,48 @@ budget:
     }
   })
 
-  it('installs and updates featured Archify skill via isolated npx staging with fallback and atomic swap', async () => {
+  it('installs and updates featured Archify skill via isolated npx staging with well-known archive fallback and atomic swap', async () => {
     const libRoot = await makeTempDir('tc-archify-lib-')
     const store = new LibraryStore(libRoot)
-    let callCount = 0
+    let npxCalls = 0
+    let wellKnownCalls = 0
     let currentVersion = '3.5.0'
     const sourcesTried: string[] = []
+
+    const writeFakeArchify = async (stageDir: string, skillName: string) => {
+      const skillDir = join(stageDir, '.agents', 'skills', skillName)
+      await mkdir(join(skillDir, 'scripts'), { recursive: true })
+      await writeFile(
+        join(skillDir, 'SKILL.md'),
+        `---\nname: archify\ndescription: Interactive diagrams v${currentVersion}\n---\n# Archify ${currentVersion}\n`,
+        'utf8',
+      )
+      await writeFile(
+        join(skillDir, 'skill-release.json'),
+        JSON.stringify({ skillId: 'archify', version: currentVersion }),
+        'utf8',
+      )
+      await writeFile(join(skillDir, 'scripts', 'build.mjs'), `export const v = "${currentVersion}"\n`, 'utf8')
+    }
 
     const installer = new LibrarySkillInstaller({
       stagingRootDir: join(libRoot, '.staging'),
       runner: async ({ stageDir, source, skillName }) => {
-        callCount += 1
+        npxCalls += 1
         sourcesTried.push(source)
-        // Simulate transient miss on first attempt -> verify automatic retry
-        if (callCount === 1) {
+        // Simulate skills CLI 30s timeout dropping archify on first call -> triggers direct well-known fallback
+        if (npxCalls === 1) {
           throw new Error('[SKILLS_NO_MATCHING_SKILLS] No matching skills found for: archify')
         }
-        const skillDir = join(stageDir, '.agents', 'skills', skillName)
-        await mkdir(join(skillDir, 'scripts'), { recursive: true })
-        await writeFile(
-          join(skillDir, 'SKILL.md'),
-          `---\nname: archify\ndescription: Interactive diagrams v${currentVersion}\n---\n# Archify ${currentVersion}\n`,
-          'utf8',
-        )
-        await writeFile(
-          join(skillDir, 'skill-release.json'),
-          JSON.stringify({ skillId: 'archify', version: currentVersion }),
-          'utf8',
-        )
-        await writeFile(join(skillDir, 'scripts', 'build.mjs'), `export const v = "${currentVersion}"\n`, 'utf8')
+        await writeFakeArchify(stageDir, skillName)
+      },
+      wellKnownDownloader: async ({ stageDir, skillName }) => {
+        wellKnownCalls += 1
+        await writeFakeArchify(stageDir, skillName)
       },
     })
 
-    // 1. Initial install (retries transient miss once, installs into library/skills/archify)
+    // 1. Initial install falls back cleanly to well-known direct archive when npx skills drops archify
     const staged1 = await installer.stagePreset('archify')
     let installed: Awaited<ReturnType<LibraryStore['installSkillFromDirectory']>>
     try {
@@ -1135,13 +1144,14 @@ budget:
     } finally {
       await staged1.cleanup()
     }
-    expect(sourcesTried).toEqual(['https://archify.si', 'https://archify.si'])
+    expect(sourcesTried).toEqual(['https://archify.si'])
+    expect(wellKnownCalls).toBe(1)
     expect(installed.id).toBe('archify')
     expect(installed.installSource?.version).toBe('3.5.0')
     expect(installed.installSource?.presetKey).toBe('archify')
     expect(installed.files.map(f => f.relativePath)).toContain('scripts/build.mjs')
 
-    // 2. Update via npx (allowOverwrite: true) replaces files atomically and bumps version + contentHash
+    // 2. Update via npx (allowOverwrite: true) succeeds directly on primary npx path and bumps version + contentHash
     currentVersion = '3.6.0'
     const staged2 = await installer.stagePreset('archify')
     let updated: Awaited<ReturnType<LibraryStore['installSkillFromDirectory']>>
@@ -1162,6 +1172,7 @@ budget:
     } finally {
       await staged2.cleanup()
     }
+    expect(wellKnownCalls).toBe(1)
     expect(updated.installSource?.version).toBe('3.6.0')
     expect(updated.installSource?.installedAt).toBe(installed.installSource?.installedAt)
     expect(updated.contentHash).not.toBe(installed.contentHash)
