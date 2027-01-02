@@ -91,15 +91,9 @@ Then install the cloned root directory in DSH Desktop (**Plugins → Add plugin*
 
 ## Architecture Overview
 
-```mermaid
-flowchart LR
-  UI["DSH Web Client UI<br/>(packages/client)"] <-->|Typert RPC / Remote| Host["Team Craft Host Engine<br/>(packages/host + SQLite WAL)"]
-  Host --> DSH["DSH Adapter<br/>(Native tc_* tools)"]
-  Host --> Bridge["Loopback MCP Bridge<br/>(127.0.0.1 + Session Token)"]
-  Bridge <--> Ext["External CLI Adapters<br/>Codex / Antigravity / Claude / Qoder"]
-  Host --> Roles["Layered RolePack Store<br/>(Global + .team-craft/roles)"]
-  Host --> WT["Worktree & File Lease Manager<br/>(.git/info/exclude isolation)"]
-```
+![dsh-team-craft Multi-Runtime Agent Team Architecture](docs/architecture/team-craft-architecture.svg)
+
+> **Dual-plane isolation & zero-pollution portability:** DSH native members invoke `tc_*` tools directly under `tools.restrict`/`guard` (blocking conflicting DSH `team_*` tools) without mounting `team-bridge`, while external CLI agents (Codex, Antigravity, Claude Code, Qoder) reach `tc_*` exclusively through `team-bridge` over loopback `127.0.0.1` with 256-bit session Bearer tokens revoked on dispose. SQLite WAL ledgers, project role overrides, and isolated Git worktrees stay self-contained under `<workspace>/.team-craft/`, with managed excludes written only to `.git/info/exclude`.
 
 ## Safety & Security
 

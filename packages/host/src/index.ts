@@ -18,6 +18,7 @@ import {
   TeamCraftError,
   teamDirName,
   type Approval,
+  type BuiltinSkillPresetKey,
   type ChangeNotification,
   type HealthSnapshot,
   type HumanGateMode,
@@ -72,6 +73,7 @@ export * from './rolepack-store.js'
 export * from './mcp-runtime-cache.js'
 export * from './mcp-tool-inspector.js'
 export * from './library-store.js'
+export * from './skill-installer.js'
 export * from './secret-vault.js'
 export * from './worktree-manager.js'
 export * from './prompt-assembler.js'
@@ -538,6 +540,14 @@ export class TeamCraftHostService extends TypertRemoteService {
   @Remote('saveLibrarySkillAsset')
   async saveLibrarySkillAsset(req: Parameters<TeamCraftEngine['saveLibrarySkillAsset']>[0]): Promise<LibrarySkillAsset> {
     return this.engine.saveLibrarySkillAsset(req)
+  }
+
+  @Remote('installLibrarySkillPreset')
+  async installLibrarySkillPreset(req: {
+    presetKey: BuiltinSkillPresetKey
+    forceUpdate?: boolean
+  }): Promise<LibrarySkillAsset> {
+    return this.engine.installLibrarySkillPreset(req)
   }
 
   @Remote('readLibrarySkillFile')

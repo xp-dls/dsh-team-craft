@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import type {
+  BuiltinSkillPresetKey,
   LibraryMcpAsset,
   LibrarySkillAsset,
   LibrarySnapshot,
@@ -9,6 +10,20 @@ import type {
   Member,
   TeamSnapshot,
 } from '@magic-agents/dsh-team-craft/shared'
+
+const SKILL_PRESETS: readonly {
+  readonly key: BuiltinSkillPresetKey
+  readonly id: string
+  readonly name: string
+  readonly repository: string
+}[] = [
+  {
+    key: 'archify',
+    id: 'archify',
+    name: 'Archify',
+    repository: 'https://github.com/tt-a1i/archify',
+  },
+] as const
 import type { LibrarySubTab, TeamCraftClientApi } from '../types.js'
 import { useI18n } from '../i18n.js'
 import { Icon } from '../Management.js'
@@ -59,6 +74,7 @@ export function LibraryPage({
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [deleting, setDeleting] = useState(false)
   const [preparingId, setPreparingId] = useState<string | null>(null)
+  const [installingSkillKey, setInstallingSkillKey] = useState<BuiltinSkillPresetKey | null>(null)
   const [toolCatalog, setToolCatalog] = useState<Record<string, McpToolCatalogEntry>>({})
   const [toolsLoadingId, setToolsLoadingId] = useState<string | null>(null)
   const autoInspectedRef = React.useRef<Set<string>>(new Set())
@@ -157,6 +173,22 @@ export function LibraryPage({
       setError(err instanceof Error ? err.message : String(err))
     } finally {
       setPreparingId(null)
+    }
+  }
+
+  async function handleInstallSkillPreset(presetKey: BuiltinSkillPresetKey, forceUpdate: boolean) {
+    if (!api.installLibrarySkillPreset || installingSkillKey) return
+    setInstallingSkillKey(presetKey)
+    setError('')
+    try {
+      const saved = await api.installLibrarySkillPreset({ presetKey, forceUpdate })
+      navigate({ asset: saved, editing: false })
+      void loadLibrary()
+      void onRefreshAll().catch(err => setError(String(err)))
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setInstallingSkillKey(null)
     }
   }
   const isMcp = subTab === 'mcp'
@@ -269,36 +301,34 @@ export function LibraryPage({
     }
     return <span className={libCss.badge} data-tone={tone}>{label}</span>
   }
+  function newMcp() {
+    onSelectSubTab('mcp')
+    navigate({ editing: true })
+  }
+
   function newSkill() {
     onSelectSubTab('skills')
     navigate({ editing: true })
   }
 
   function catalog() {
-    const defaults = [...presets, undefined].filter(preset =>
-      [preset?.name ?? t('libCustom'), preset ? t(preset.description) : t('libCustomHint')]
+    const defaults = presets.filter(preset =>
+      [preset.name, t(preset.description)]
+        .join(' ').toLowerCase().includes(query.trim().toLowerCase()))
+    const skillPresets = SKILL_PRESETS.filter(preset =>
+      [preset.name, preset.id, preset.repository, t('libSkillPresetArchifyDesc')]
         .join(' ').toLowerCase().includes(query.trim().toLowerCase()))
     const rows = isMcp ? visibleMcps : visibleSkills
+    const searchPlaceholder = t(isMcp ? 'libSearchMcpPlaceholder' : 'libSearchSkillPlaceholder')
     return <>
       <div className={libCss.head}>
         <h1>{t('tabLibrary')}</h1>
         <div className={libCss.tools}>
-          <label className={libCss.search}><Icon name="search" /><input type="search" aria-label={t('libSearchPlaceholder')}
-            placeholder={t('libSearchPlaceholder')} value={query} onChange={e => setQuery(e.target.value)} /></label>
-          <button type="button" aria-label={t('refresh')} disabled={loading} onClick={() => {
-            setLoading(true)
-            setError('')
-            void loadLibrary()
-          }}><Icon name="refresh" /></button>
-          {isMcp ? <SkillMenu label={t('libAdd')} trigger={<>{t('libAdd')}<Icon name="down" /></>} alignEnd>
-            <button type="button" onClick={() => navigate({ editing: true })}><Icon name="plug" />{t('libCustom')}</button>
+          <SkillMenu label={t('libAdd')} trigger={<>{t('libAdd')}<Icon name="down" /></>} alignEnd>
+            <button type="button" onClick={newMcp}><Icon name="plug" />{t('libCustom')}</button>
             <button type="button" onClick={newSkill}><Icon name="blocks" />{t('libNewSkillBtn')}</button>
-          </SkillMenu> : <button type="button" className={libCss.primary} onClick={newSkill}><Icon name="plus" />{t('libNewSkillBtn')}</button>}
+          </SkillMenu>
         </div>
-      </div>
-      <div className={libCss.notice} role="note">
-        <Icon name="info" />
-        <span>{t('libMemberOnlyNotice')}</span>
       </div>
       <nav className={libCss.tabs} aria-label={t('libHeading')}>
         {(['mcp','skills'] as const).map(tab => {
@@ -308,16 +338,53 @@ export function LibraryPage({
             onClick={() => onSelectSubTab(tab)}>{label}</button>
         })}
       </nav>
+      <div className={libCss.notice} role="note">
+        <Icon name="info" />
+        <span>{t(isMcp ? 'libMcpNotice' : 'libSkillNotice')}</span>
+      </div>
+      <div className={libCss.tabTools}>
+        <label className={libCss.search}>
+          <Icon name="search" />
+          <input
+            type="search"
+            aria-label={searchPlaceholder}
+            placeholder={searchPlaceholder}
+            value={query}
+            onChange={e => setQuery(e.target.value)}
+          />
+        </label>
+      </div>
       {isMcp && !!defaults.length && <section className={libCss.section}>
         <h3>{t('libFeatured')}</h3>
         <div className={libCss.grid}>{defaults.map(preset => {
-          const existing = preset && library.mcpAssets.find(a => a.presetKey === preset.key)
-          const title = preset?.name ?? t('libCustom')
-          return <button key={title} type="button" className={libCss.entry}
-            disabled={loading} aria-label={existing ? title : t('libAdd') + ' ' + title}
+          const existing = library.mcpAssets.find(a => a.presetKey === preset.key)
+          return <button key={preset.key} type="button" className={libCss.entry}
+            disabled={loading} aria-label={existing ? preset.name : t('libAdd') + ' ' + preset.name}
             onClick={() => navigate(existing ? { asset: existing, editing: false } : { preset, editing: true })}>
             <McpLogo preset={preset} />
-            <span className={libCss.meta}><strong>{title}</strong><small>{preset ? t(preset.description) : t('libCustomHint')}</small></span>
+            <span className={libCss.meta}><strong>{preset.name}</strong><small>{t(preset.description)}</small></span>
+            <Icon name={existing ? 'check' : 'plus'} />
+          </button>
+        })}</div>
+      </section>}
+      {!isMcp && !!skillPresets.length && <section className={libCss.section}>
+        <h3>{t('libFeatured')}</h3>
+        <div className={libCss.grid}>{skillPresets.map(preset => {
+          const existing = library.skillAssets.find(a => a.id === preset.id || a.installSource?.presetKey === preset.key)
+          const busy = installingSkillKey === preset.key
+          const versionBadge = existing?.installSource?.version ? `v${existing.installSource.version}` : t('libSkillInstalledBadge')
+          return <button key={preset.key} type="button" className={libCss.entry}
+            disabled={loading || Boolean(installingSkillKey) || (!existing && !api.installLibrarySkillPreset)}
+            aria-label={existing ? preset.name : `${t('libSkillInstallNpx')} ${preset.name}`}
+            onClick={() => existing ? navigate({ asset: existing, editing: false }) : void handleInstallSkillPreset(preset.key, false)}>
+            <span className={libCss.skillIcon}><Icon name="layers" /></span>
+            <span className={libCss.meta}>
+              <strong>{preset.name}</strong>
+              <small>{t('libSkillPresetArchifyDesc')}</small>
+              <span className={libCss.badge} data-tone={busy ? 'info' : existing ? 'ok' : undefined}>
+                {busy ? t('libSkillInstalling') : existing ? versionBadge : t('libSkillInstallNpx')}
+              </span>
+            </span>
             <Icon name={existing ? 'check' : 'plus'} />
           </button>
         })}</div>
@@ -345,6 +412,9 @@ export function LibraryPage({
   }
 
   function detail(item: LibraryMcpAsset | LibrarySkillAsset) {
+    const skillUpdatePresetKey: BuiltinSkillPresetKey | undefined = skill
+      ? skill.installSource?.presetKey ?? SKILL_PRESETS.find(p => p.id === skill.id)?.key
+      : undefined
     const membersSection = <>
       <div className={libCss.groupTitle}>
         <h3>{t('libMembers')} {linked.length}</h3>
@@ -359,13 +429,31 @@ export function LibraryPage({
     return <>
       <div className={libCss.head}>
         <div className={libCss.hero}><AssetIcon asset={item} />
-          <div className={libCss.meta}><h2>{item.name}</h2><small>{item.description || item.id}</small></div>
+          <div className={libCss.meta}>
+            <h2>{item.name}</h2>
+            <small>{item.description || item.id}</small>
+            {skill?.installSource && (
+              <span className={libCss.badge} data-tone="info">
+                npx skills{skill.installSource.version ? ` · v${skill.installSource.version}` : ''}
+              </span>
+            )}
+          </div>
         </div>
         <div className={ui.actions}>
           {mcp && st?.canPrepare && api.prepareMcpCache && <button type="button" disabled={!!preparingId}
             onClick={() => void handlePrepareCache(mcp.id, cached)}>
             {t(preparingId ? 'mcpStatusPreparing' : cached ? 'mcpUpdateCache' : 'mcpPreinstall')}
           </button>}
+          {skill && skillUpdatePresetKey && api.installLibrarySkillPreset && (
+            <button
+              type="button"
+              disabled={Boolean(installingSkillKey)}
+              onClick={() => void handleInstallSkillPreset(skillUpdatePresetKey, true)}
+            >
+              <Icon name="refresh" />
+              {t(installingSkillKey === skillUpdatePresetKey ? 'libSkillUpdating' : 'libSkillUpdateNpx')}
+            </button>
+          )}
           <button type="button" className={libCss.primary} onClick={() => navigate({ asset: item, editing: true })}>
             <Icon name="pencil" />{t('rolesEditBtn')}
           </button>

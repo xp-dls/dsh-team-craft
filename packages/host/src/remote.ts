@@ -85,6 +85,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo(
       'teamCraft/saveLibraryMcpAsset': directMethod('saveLibraryMcpAsset', 'Create or update a global MCP library asset and its host-local secrets.', true),
       'teamCraft/deleteLibraryMcpAsset': directMethod('deleteLibraryMcpAsset', 'Delete an unreferenced global MCP library asset.', true),
       'teamCraft/saveLibrarySkillAsset': directMethod('saveLibrarySkillAsset', 'Create or update a global multi-file Skill library asset.', true),
+      'teamCraft/installLibrarySkillPreset': directMethod('installLibrarySkillPreset', 'Install or update a built-in featured Skill asset (e.g. Archify) via npx into the global library.', true),
       'teamCraft/readLibrarySkillFile': directMethod('readLibrarySkillFile', 'Read an editable text file inside a global Skill library asset.', true),
       'teamCraft/deleteLibrarySkillAsset': directMethod('deleteLibrarySkillAsset', 'Delete an unreferenced global Skill library asset.', true),
       'teamCraft/listRunEvents': directMethod('listRunEvents', 'Read incremental run events for a run.', true),

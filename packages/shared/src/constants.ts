@@ -106,8 +106,31 @@ export const RESERVED_MCP_TEAM_NAME = 'team'
 
 export const SKILL_ASSET_MAX_FILE_BYTES = 5 * 1024 * 1024
 export const SKILL_ASSET_MAX_TOTAL_BYTES = 20 * 1024 * 1024
-export const SKILL_ASSET_MAX_FILES_PER_SKILL = 100
+export const SKILL_ASSET_MAX_FILES_PER_SKILL = 1000
 export const SKILL_ASSET_MAX_INLINE_EDIT_BYTES = 256 * 1024
+
+export interface BuiltinSkillPreset {
+  readonly key: 'archify'
+  readonly id: 'archify'
+  readonly name: string
+  readonly repository: string
+  /** Primary `npx skills` source (HTTPS well-known endpoint), with GitHub repo fallback. */
+  readonly source: string
+  readonly fallbackSources: readonly string[]
+  readonly skillName: string
+}
+
+export const BUILTIN_SKILL_PRESETS: readonly BuiltinSkillPreset[] = [
+  {
+    key: 'archify',
+    id: 'archify',
+    name: 'Archify',
+    repository: 'https://github.com/tt-a1i/archify',
+    source: 'https://archify.si',
+    fallbackSources: ['https://github.com/tt-a1i/archify'],
+    skillName: 'archify',
+  },
+] as const
 export const SKILL_ASSET_IGNORED_SEGMENTS = Object.freeze([
   '.git',
   'node_modules',

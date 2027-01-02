@@ -3976,6 +3976,7 @@ describe('TeamCraftApp Multi-Project Sidebar & Pages Web UI', () => {
     fireEvent.click(await screen.findByRole('button', { name: /workbuddy-pptx/ }))
     expect(screen.getByLabelText('SKILL.md')).toHaveProperty('readOnly', true)
     fireEvent.click(screen.getByRole('button', { name: 'Back · Asset Library' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Add' }))
     fireEvent.click(screen.getByRole('button', { name: 'New Skill Asset' }))
     expect(screen.queryByRole('dialog')).toBeNull()
     const skillEditor = within(screen.getByRole('form', { name: 'Create Skill Asset' }))
@@ -4088,7 +4089,8 @@ describe('TeamCraftApp Multi-Project Sidebar & Pages Web UI', () => {
 
     // 3. Custom MCP: enable auth first (HTTP defaults), then paste wrapped mcpServers stdio JSON with mismatched key -> parses & migrates slot to env/API_KEY/empty prefix
     fireEvent.click(await screen.findByRole('button', { name: 'Back · Asset Library' }))
-    fireEvent.click(await screen.findByRole('button', { name: 'Add Custom MCP' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Add' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Custom MCP' }))
     fireEvent.change(screen.getByLabelText('Display Name'), { target: { value: 'Local CLI MCP' } })
     fireEvent.change(screen.getByLabelText('Asset ID'), { target: { value: 'local-cli' } })
     fireEvent.click(screen.getByLabelText('Use account credentials'))
@@ -4176,12 +4178,15 @@ describe('TeamCraftApp Multi-Project Sidebar & Pages Web UI', () => {
     expect(settingsIdx).toBeGreaterThan(-1)
     expect(libraryIdx).toBe(settingsIdx + 1)
 
-    // 2. Asset Library displays member-only notice
+    // 2. Asset Library displays tab-specific MCP notice, no Refresh button, no Custom MCP featured card, and tab-scoped search
     fireEvent.click(screen.getByRole('button', { name: 'Asset Library' }))
     expect(await screen.findByRole('note')).toHaveProperty(
       'textContent',
-      expect.stringContaining('only be attached to individual members'),
+      expect.stringContaining('MCP servers in the Asset Library can only be attached to individual members'),
     )
+    expect(screen.queryByRole('button', { name: 'Refresh' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Add Custom MCP' })).toBeNull()
+    expect(screen.getByRole('searchbox', { name: 'Search MCP servers…' })).toBeTruthy()
 
     // 3. Creating Playwright MCP triggers auto-preinstall -> tool discovery -> renders tools & descriptions
     const addPw = await screen.findByRole('button', { name: 'Add Playwright MCP' })
@@ -4206,5 +4211,78 @@ describe('TeamCraftApp Multi-Project Sidebar & Pages Web UI', () => {
     expect(within(confirmDialog).getByText(/Delete MCP asset "Playwright MCP"/)).toBeTruthy()
     fireEvent.click(within(confirmDialog).getByRole('button', { name: 'Delete' }))
     await waitFor(() => expect(deleteLibraryMcpAsset).toHaveBeenCalledWith({ assetId: 'playwright' }))
+  })
+
+  it('offers featured Archify skill preset in Asset Library with npx install and update', async () => {
+    const snap = buildFixtureSnapshot()
+    const skills: Array<import('@magic-agents/dsh-team-craft/shared').LibrarySkillAsset> = []
+    let version = '3.5.0'
+
+    const installLibrarySkillPreset = vi.fn(async ({ presetKey, forceUpdate }: { presetKey: 'archify'; forceUpdate?: boolean }) => {
+      if (forceUpdate) version = '3.6.0'
+      const now = new Date().toISOString()
+      const asset: import('@magic-agents/dsh-team-craft/shared').LibrarySkillAsset = {
+        id: 'archify',
+        name: 'archify',
+        description: 'Interactive diagrams and one-page explainers',
+        skillDir: '/lib/skills/archify',
+        skillFile: '/lib/skills/archify/SKILL.md',
+        content: `---\nname: archify\ndescription: Interactive diagrams v${version}\n---\n# Archify ${version}\n`,
+        files: [{ relativePath: 'scripts/build.mjs', sizeBytes: 120, isText: true }],
+        contentHash: `hash-${version}`,
+        updatedAt: now,
+        installSource: {
+          presetKey,
+          provider: 'npx-skills',
+          source: 'https://archify.si',
+          skillName: 'archify',
+          version,
+          repository: 'https://github.com/tt-a1i/archify',
+          installedAt: now,
+          updatedAt: now,
+        },
+      }
+      const idx = skills.findIndex(s => s.id === asset.id)
+      if (idx >= 0) skills[idx] = asset
+      else skills.push(asset)
+      return asset
+    })
+
+    const listLibraryAssets = async () => ({
+      library: { mcpAssets: [], skillAssets: skills.slice() },
+    })
+
+    render(
+      <TeamCraftApp
+        api={makeMockApi(snap, { listLibraryAssets, installLibrarySkillPreset })}
+        initialTeamId="team-1"
+        locale="en-US"
+      />,
+    )
+
+    fireEvent.click(await screen.findByRole('button', { name: 'More' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Asset Library' }))
+    fireEvent.click(await screen.findByRole('button', { name: /^Skills \(0\)/ }))
+    // Skills tab shows skill-specific duplicate-name warning, Add menu button (no standalone New Skill Asset button), and skill-scoped search
+    expect(await screen.findByRole('note')).toHaveProperty(
+      'textContent',
+      expect.stringContaining('~/.agents/skills'),
+    )
+    expect(screen.getByRole('button', { name: 'Add' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'New Skill Asset' })).toBeNull()
+    expect(screen.getByRole('searchbox', { name: 'Search skills…' })).toBeTruthy()
+
+    // Featured Archify preset card triggers npx install
+    const installBtn = await screen.findByRole('button', { name: 'Install via npx Archify' })
+    await waitFor(() => expect(installBtn).toHaveProperty('disabled', false))
+    fireEvent.click(installBtn)
+
+    await waitFor(() => expect(installLibrarySkillPreset).toHaveBeenCalledWith({ presetKey: 'archify', forceUpdate: false }))
+    expect(await screen.findByText(/npx skills · v3\.5\.0/)).toBeTruthy()
+
+    // Detail page offers "Update via npx" which invokes forceUpdate: true
+    fireEvent.click(screen.getByRole('button', { name: 'Update via npx' }))
+    await waitFor(() => expect(installLibrarySkillPreset).toHaveBeenCalledWith({ presetKey: 'archify', forceUpdate: true }))
+    expect(await screen.findByText(/npx skills · v3\.6\.0/)).toBeTruthy()
   })
 })

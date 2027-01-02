@@ -125,6 +125,19 @@ export interface LibraryMcpAsset {
   readonly updatedAt: string
 }
 
+export type BuiltinSkillPresetKey = 'archify'
+
+export interface LibrarySkillInstallSource {
+  readonly presetKey?: BuiltinSkillPresetKey
+  readonly provider: 'npx-skills'
+  readonly source: string
+  readonly skillName: string
+  readonly version?: string
+  readonly repository?: string
+  readonly installedAt: string
+  readonly updatedAt: string
+}
+
 export interface LibrarySkillAsset {
   readonly id: string
   readonly name: string
@@ -135,6 +148,7 @@ export interface LibrarySkillAsset {
   readonly files: readonly SkillAssetMeta[]
   readonly contentHash: string
   readonly updatedAt: string
+  readonly installSource?: LibrarySkillInstallSource
 }
 
 export interface LibrarySnapshot {

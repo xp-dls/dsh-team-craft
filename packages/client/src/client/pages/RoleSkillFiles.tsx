@@ -9,7 +9,7 @@ import css from './role-skills.module.css'
 
 export const CLIENT_SKILL_MAX_FILE_BYTES = 5 * 1024 * 1024
 export const CLIENT_SKILL_MAX_TOTAL_BYTES = 20 * 1024 * 1024
-export const CLIENT_SKILL_MAX_FILES_PER_SKILL = 100
+export const CLIENT_SKILL_MAX_FILES_PER_SKILL = 1000
 export const CLIENT_SKILL_MAX_INLINE_EDIT_BYTES = 256 * 1024
 
 const IGNORED_SEGMENTS = new Set([

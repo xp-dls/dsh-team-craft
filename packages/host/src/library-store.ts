@@ -28,6 +28,7 @@ import {
   type LibraryMcpAsset,
   type LibraryMcpSecretSlot,
   type LibrarySkillAsset,
+  type LibrarySkillInstallSource,
   type LibrarySnapshot,
   type McpServerConfig,
   type RoleSkillFileContent,
@@ -72,6 +73,11 @@ interface StoredMcpAssetRecord {
 interface StoredMcpAssetsFile {
   readonly version: 1
   readonly assets: readonly StoredMcpAssetRecord[]
+}
+
+interface StoredSkillSourcesFile {
+  readonly version: 1
+  readonly sources: Readonly<Record<string, LibrarySkillInstallSource>>
 }
 
 const ASSET_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/
@@ -211,6 +217,7 @@ export class LibraryStore {
   readonly mcpAssetsFile: string
   readonly secretsFile: string
   readonly skillsRootDir: string
+  readonly skillSourcesFile: string
   readonly vault: SecretVault
 
   constructor(libraryRootDir: string, vaultOptions?: SecretVaultOptions) {
@@ -218,7 +225,25 @@ export class LibraryStore {
     this.mcpAssetsFile = join(this.libraryRootDir, 'mcp-assets.json')
     this.secretsFile = join(this.libraryRootDir, 'secrets.json')
     this.skillsRootDir = join(this.libraryRootDir, 'skills')
+    this.skillSourcesFile = join(this.libraryRootDir, 'skill-sources.json')
     this.vault = new SecretVault(this.secretsFile, vaultOptions)
+  }
+
+  private async readSkillSources(): Promise<Record<string, LibrarySkillInstallSource>> {
+    if (!(await existsFile(this.skillSourcesFile))) return {}
+    try {
+      const parsed = JSON.parse(await readFile(this.skillSourcesFile, 'utf8')) as Partial<StoredSkillSourcesFile>
+      if (parsed?.sources && typeof parsed.sources === 'object' && !Array.isArray(parsed.sources)) {
+        return { ...parsed.sources }
+      }
+    } catch {
+      // ignore corrupted metadata
+    }
+    return {}
+  }
+
+  private async writeSkillSources(sources: Readonly<Record<string, LibrarySkillInstallSource>>): Promise<void> {
+    await writeAtomicJson(this.skillSourcesFile, { version: 1, sources } satisfies StoredSkillSourcesFile)
   }
 
   private async readSecretsMap(): Promise<Record<string, string>> {
@@ -556,14 +581,17 @@ export class LibraryStore {
 
   async listSkillAssets(): Promise<LibrarySkillAsset[]> {
     if (!(await existsDir(this.skillsRootDir))) return []
-    const entries = await readdir(this.skillsRootDir, { withFileTypes: true })
+    const [entries, sources] = await Promise.all([
+      readdir(this.skillsRootDir, { withFileTypes: true }),
+      this.readSkillSources(),
+    ])
     const out: LibrarySkillAsset[] = []
     for (const entry of entries) {
       if (!entry.isDirectory() || entry.name.startsWith('.')) continue
       const skillDir = assertInsideRoot(this.skillsRootDir, join(this.skillsRootDir, entry.name))
       const skillFile = join(skillDir, 'SKILL.md')
       if (!(await existsFile(skillFile))) continue
-      const loaded = await this.loadSkillAssetFromDir(entry.name, skillDir)
+      const loaded = await this.loadSkillAssetFromDir(entry.name, skillDir, sources[entry.name])
       out.push(loaded)
     }
     return out.sort((a, b) => a.id.localeCompare(b.id))
@@ -573,10 +601,15 @@ export class LibraryStore {
     const safeId = sanitizePathSegment(assetId)
     const skillDir = assertInsideRoot(this.skillsRootDir, join(this.skillsRootDir, safeId))
     if (!(await existsFile(join(skillDir, 'SKILL.md')))) return null
-    return this.loadSkillAssetFromDir(safeId, skillDir)
+    const sources = await this.readSkillSources()
+    return this.loadSkillAssetFromDir(safeId, skillDir, sources[safeId])
   }
 
-  private async loadSkillAssetFromDir(id: string, skillDir: string): Promise<LibrarySkillAsset> {
+  private async loadSkillAssetFromDir(
+    id: string,
+    skillDir: string,
+    installSource?: LibrarySkillInstallSource,
+  ): Promise<LibrarySkillAsset> {
     const skillFile = join(skillDir, 'SKILL.md')
     const [content, files, contentHash, info] = await Promise.all([
       readFile(skillFile, 'utf8'),
@@ -595,7 +628,64 @@ export class LibraryStore {
       files,
       contentHash,
       updatedAt: info.mtime.toISOString(),
+      ...(installSource ? { installSource } : {}),
     }
+  }
+
+  /**
+   * Atomically install or update a skill asset from a staged local directory (e.g. `npx skills add`).
+   */
+  async installSkillFromDirectory(input: {
+    readonly id: string
+    readonly sourceDir: string
+    readonly installSource: Omit<LibrarySkillInstallSource, 'installedAt' | 'updatedAt'>
+    readonly allowOverwrite?: boolean
+  }): Promise<LibrarySkillAsset> {
+    const safeId = sanitizePathSegment(input.id.trim())
+    if (!safeId || safeId.startsWith('.')) {
+      throw new TeamCraftError('library/invalid-id', `Invalid skill asset id "${input.id}"`)
+    }
+    if (!(await existsFile(join(input.sourceDir, 'SKILL.md')))) {
+      throw new TeamCraftError('library/empty-skill', `Staged skill "${safeId}" is missing SKILL.md`)
+    }
+
+    await mkdir(this.skillsRootDir, { recursive: true })
+    const targetDir = assertInsideRoot(this.skillsRootDir, join(this.skillsRootDir, safeId))
+    const exists = await existsDir(targetDir)
+    if (exists && !input.allowOverwrite) {
+      throw new TeamCraftError('library/already-exists', `Skill asset "${safeId}" already exists`)
+    }
+
+    const backupDir = join(this.skillsRootDir, `.${safeId}.bak-${process.pid}-${Date.now()}`)
+    let movedBackup = false
+    try {
+      if (exists) {
+        await rename(targetDir, backupDir)
+        movedBackup = true
+      }
+      await cp(input.sourceDir, targetDir, { recursive: true, force: true })
+      if (movedBackup) {
+        await rm(backupDir, { recursive: true, force: true }).catch(() => undefined)
+      }
+    } catch (err) {
+      await rm(targetDir, { recursive: true, force: true }).catch(() => undefined)
+      if (movedBackup) {
+        await rename(backupDir, targetDir).catch(() => undefined)
+      }
+      throw err
+    }
+
+    const now = new Date().toISOString()
+    const sources = await this.readSkillSources()
+    const previous = sources[safeId]
+    const nextSource: LibrarySkillInstallSource = {
+      ...input.installSource,
+      installedAt: previous?.installedAt ?? now,
+      updatedAt: now,
+    }
+    sources[safeId] = nextSource
+    await this.writeSkillSources(sources)
+    return this.loadSkillAssetFromDir(safeId, targetDir, nextSource)
   }
 
   async saveSkillAsset(input: LibrarySkillAssetSaveInput): Promise<LibrarySkillAsset> {
@@ -672,7 +762,13 @@ export class LibraryStore {
       )
     }
 
-    return this.loadSkillAssetFromDir(safeId, targetDir)
+    const sources = await this.readSkillSources()
+    if (safeSource && safeSource !== safeId && sources[safeSource]) {
+      sources[safeId] = sources[safeSource]!
+      delete sources[safeSource]
+      await this.writeSkillSources(sources)
+    }
+    return this.loadSkillAssetFromDir(safeId, targetDir, sources[safeId])
   }
 
   async readSkillAssetFile(assetId: string, relativePath: string): Promise<RoleSkillFileContent> {
@@ -705,6 +801,11 @@ export class LibraryStore {
       throw new TeamCraftError('library/not-found', `Skill asset "${assetId}" was not found`)
     }
     await rm(targetDir, { recursive: true, force: true })
+    const sources = await this.readSkillSources()
+    if (sources[safeId]) {
+      delete sources[safeId]
+      await this.writeSkillSources(sources)
+    }
   }
 
   async getSnapshot(): Promise<LibrarySnapshot> {

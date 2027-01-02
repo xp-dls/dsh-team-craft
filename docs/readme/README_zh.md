@@ -91,15 +91,9 @@ pnpm run validate:roles
 
 ## 架构概览
 
-```mermaid
-flowchart LR
-  UI["DSH Web 客户端 UI<br/>(packages/client)"] <-->|Typert RPC / Remote| Host["Team Craft 宿主引擎<br/>(packages/host + SQLite WAL)"]
-  Host --> DSH["DSH 适配器<br/>(原生 tc_* 工具)"]
-  Host --> Bridge["回环 MCP Bridge<br/>(127.0.0.1 + 会话 Token)"]
-  Bridge <--> Ext["外部 CLI 适配器<br/>Codex / Antigravity / Claude / Qoder"]
-  Host --> Roles["分层 RolePack 存储<br/>(全局 + .team-craft/roles)"]
-  Host --> WT["Worktree 与文件租约管理<br/>(.git/info/exclude 零污染隔离)"]
-```
+![dsh-team-craft 多运行时 Agent 团队架构](../architecture/team-craft-architecture-zh.svg)
+
+> **双平面安全隔离与项目自包含迁移**：DSH 原生会话直接通过 `tools.restrict`/`guard` 调用原生 `tc_*` 工具（自动拦截冲突的 `team_*` 工具），绝不挂载 `team-bridge`；外部 CLI 成员（Codex、Antigravity、Claude Code、Qoder）仅通过 `127.0.0.1` 回环 `team-bridge` 与 256 位会话级 Bearer 令牌访问 `tc_*`（会话销毁时立即吊销）。SQLite WAL 账本、项目角色覆盖与隔离工作树统一保存在 `<workspace>/.team-craft/` 下，受管排除规则仅写入 `.git/info/exclude`，绝不污染项目 `.gitignore`。
 
 ## 安全说明
 

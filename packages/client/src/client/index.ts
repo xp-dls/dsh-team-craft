@@ -260,6 +260,7 @@ function registerUi(ctx: ClientContext): void {
       await callRemote('deleteLibraryMcpAsset', req)
     },
     saveLibrarySkillAsset: req => callRemote('saveLibrarySkillAsset', req),
+    installLibrarySkillPreset: req => callRemote('installLibrarySkillPreset', req),
     readLibrarySkillFile: req => callRemote('readLibrarySkillFile', req),
     deleteLibrarySkillAsset: async req => {
       await callRemote('deleteLibrarySkillAsset', req)

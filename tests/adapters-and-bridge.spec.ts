@@ -5666,4 +5666,113 @@ New Models
       await engine.stop()
     }
   })
+
+  it('DshRuntimeAdapter materializes member-bound library skills into isolated dsh/skills without workspace duplicates and prunes removed skills', async () => {
+    const wsDir = await makeTempDir('tc-dsh-skill-ws-')
+    const libSkillDir = join(wsDir, '_lib_archify')
+    const roleSkillDir = join(wsDir, '_role_extra')
+    const runtimeDir = await makeTempDir('tc-dsh-skill-rt-')
+    const memberRootDir = await makeTempDir('tc-dsh-skill-member-')
+
+    await mkdir(join(libSkillDir, 'scripts'), { recursive: true })
+    await writeFile(join(libSkillDir, 'SKILL.md'), '---\nname: archify\ndescription: Library Archify\n---\n# Library\n', 'utf8')
+    await writeFile(join(libSkillDir, 'scripts', 'render.mjs'), 'export default 1\n', 'utf8')
+    await mkdir(roleSkillDir, { recursive: true })
+    await writeFile(join(roleSkillDir, 'SKILL.md'), '---\nname: role-only\ndescription: Role Skill\n---\n# Role\n', 'utf8')
+
+    const baseRole: LoadedRolePack = {
+      id: 'architect',
+      scope: 'global',
+      packPath: wsDir,
+      packHash: 'h-dsh-skills',
+      config: {
+        apiVersion: 'team-craft/v1',
+        kind: 'Role',
+        id: 'architect',
+        name: 'Architect',
+        description: 'System architect',
+        runtime: { default: 'dsh', allowed: ['dsh'] },
+        capabilities: { fs: 'write', shell: 'full', network: true, mcp: ['team'] },
+        workspace: { mode: 'shared', branchPrefix: 'tc/', cleanup: 'keep' },
+        budget: { maxTurnsPerRun: 8, maxTokensPerDay: 1_000_000 },
+        charter: 'AGENTS.md',
+        skills: { inheritWorkspaceSkills: true, roots: ['skills'] },
+      },
+      charterContent: '# Architect',
+      mcp: { mcpServers: {} },
+      highRiskFlags: [],
+      skills: [
+        {
+          name: 'archify',
+          description: 'Library Archify',
+          skillDir: libSkillDir,
+          skillFile: join(libSkillDir, 'SKILL.md'),
+          source: 'member',
+          content: '# Library',
+        },
+        {
+          name: 'role-only',
+          description: 'Role Skill',
+          skillDir: roleSkillDir,
+          skillFile: join(roleSkillDir, 'SKILL.md'),
+          source: 'role',
+          content: '# Role',
+        },
+      ],
+    }
+
+    const adapter = new DshRuntimeAdapter()
+    const team = { id: 't-dsh', workspaceId: 'w-dsh', name: 'DshTeam', workspacePath: wsDir, createdAt: '' }
+    const member = {
+      id: 'm-dsh',
+      teamId: 't-dsh',
+      roleId: 'architect',
+      roleScope: 'global' as const,
+      runtime: 'dsh' as const,
+      handle: 'arch',
+      displayName: 'Arch',
+      state: 'idle' as const,
+      dmThreadId: 'th-1',
+      configHash: 'h-dsh-skills',
+      configStale: false,
+      consecutiveFailures: 0,
+      todayTokens: 0,
+      totalTokens: 0,
+      createdAt: '',
+      updatedAt: '',
+    }
+
+    const mat1 = await adapter.materialize({
+      team,
+      member,
+      role: baseRole,
+      worktreePath: wsDir,
+      runtimeDir,
+      memberRootDir,
+      stableInstructions: '# Architect',
+      resolveSecret: () => undefined,
+    })
+
+    const skillDirs = mat1.metadata.skillDirs as string[]
+    expect(skillDirs).toEqual([join(runtimeDir, 'dsh', 'skills'), join(memberRootDir, '.agents', 'skills')])
+    // Workspace `.agents/skills` is NOT mounted directly alongside dsh/skills so deduplicated member skills win cleanly
+    expect(skillDirs).not.toContain(join(wsDir, '.agents', 'skills'))
+    expect(await readFile(join(runtimeDir, 'dsh', 'skills', '_lib_archify', 'SKILL.md'), 'utf8')).toContain('Library Archify')
+    expect(await readFile(join(runtimeDir, 'dsh', 'skills', '_lib_archify', 'scripts', 'render.mjs'), 'utf8')).toContain('export default 1')
+    expect(await readFile(join(runtimeDir, 'dsh', 'skills', '_role_extra', 'SKILL.md'), 'utf8')).toContain('Role Skill')
+
+    // Re-materializing after removing the member library skill prunes its stale folder
+    await adapter.materialize({
+      team,
+      member,
+      role: { ...baseRole, skills: baseRole.skills.slice(1) },
+      worktreePath: wsDir,
+      runtimeDir,
+      memberRootDir,
+      stableInstructions: '# Architect',
+      resolveSecret: () => undefined,
+    })
+    await expect(readFile(join(runtimeDir, 'dsh', 'skills', '_lib_archify', 'SKILL.md'), 'utf8')).rejects.toThrow()
+    expect(await readFile(join(runtimeDir, 'dsh', 'skills', '_role_extra', 'SKILL.md'), 'utf8')).toContain('Role Skill')
+  })
 })

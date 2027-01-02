@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { assertInsideRoot, memberDirName, validateRolePackConfig } from '@magic-agents/dsh-team-craft/shared'
-import { inspectHttpMcpTools, inspectStdioMcpTools, LibraryStore, McpRuntimeManager, McpToolInspector, parseNpxPackageInvocation, resolveMcpSecrets, RolePackStore, SecretVault, TeamCraftEngine, WorktreeManager } from '@magic-agents/dsh-team-craft/host'
+import { inspectHttpMcpTools, inspectStdioMcpTools, LibrarySkillInstaller, LibraryStore, McpRuntimeManager, McpToolInspector, parseNpxPackageInvocation, resolveMcpSecrets, RolePackStore, SecretVault, TeamCraftEngine, WorktreeManager } from '@magic-agents/dsh-team-craft/host'
 
 const tempDirs: string[] = []
 
@@ -1080,5 +1080,97 @@ budget:
     } finally {
       await engine.stop()
     }
+  })
+
+  it('installs and updates featured Archify skill via isolated npx staging with fallback and atomic swap', async () => {
+    const libRoot = await makeTempDir('tc-archify-lib-')
+    const store = new LibraryStore(libRoot)
+    let callCount = 0
+    let currentVersion = '3.5.0'
+    const sourcesTried: string[] = []
+
+    const installer = new LibrarySkillInstaller({
+      stagingRootDir: join(libRoot, '.staging'),
+      runner: async ({ stageDir, source, skillName }) => {
+        callCount += 1
+        sourcesTried.push(source)
+        // Simulate transient miss on first attempt -> verify automatic retry
+        if (callCount === 1) {
+          throw new Error('[SKILLS_NO_MATCHING_SKILLS] No matching skills found for: archify')
+        }
+        const skillDir = join(stageDir, '.agents', 'skills', skillName)
+        await mkdir(join(skillDir, 'scripts'), { recursive: true })
+        await writeFile(
+          join(skillDir, 'SKILL.md'),
+          `---\nname: archify\ndescription: Interactive diagrams v${currentVersion}\n---\n# Archify ${currentVersion}\n`,
+          'utf8',
+        )
+        await writeFile(
+          join(skillDir, 'skill-release.json'),
+          JSON.stringify({ skillId: 'archify', version: currentVersion }),
+          'utf8',
+        )
+        await writeFile(join(skillDir, 'scripts', 'build.mjs'), `export const v = "${currentVersion}"\n`, 'utf8')
+      },
+    })
+
+    // 1. Initial install (retries transient miss once, installs into library/skills/archify)
+    const staged1 = await installer.stagePreset('archify')
+    let installed: Awaited<ReturnType<LibraryStore['installSkillFromDirectory']>>
+    try {
+      expect(staged1.version).toBe('3.5.0')
+      installed = await store.installSkillFromDirectory({
+        id: staged1.preset.id,
+        sourceDir: staged1.stagedSkillDir,
+        allowOverwrite: false,
+        installSource: {
+          presetKey: 'archify',
+          provider: 'npx-skills',
+          source: staged1.resolvedSource,
+          skillName: 'archify',
+          version: staged1.version,
+          repository: staged1.preset.repository,
+        },
+      })
+    } finally {
+      await staged1.cleanup()
+    }
+    expect(sourcesTried).toEqual(['https://archify.si', 'https://archify.si'])
+    expect(installed.id).toBe('archify')
+    expect(installed.installSource?.version).toBe('3.5.0')
+    expect(installed.installSource?.presetKey).toBe('archify')
+    expect(installed.files.map(f => f.relativePath)).toContain('scripts/build.mjs')
+
+    // 2. Update via npx (allowOverwrite: true) replaces files atomically and bumps version + contentHash
+    currentVersion = '3.6.0'
+    const staged2 = await installer.stagePreset('archify')
+    let updated: Awaited<ReturnType<LibraryStore['installSkillFromDirectory']>>
+    try {
+      updated = await store.installSkillFromDirectory({
+        id: staged2.preset.id,
+        sourceDir: staged2.stagedSkillDir,
+        allowOverwrite: true,
+        installSource: {
+          presetKey: 'archify',
+          provider: 'npx-skills',
+          source: staged2.resolvedSource,
+          skillName: 'archify',
+          version: staged2.version,
+          repository: staged2.preset.repository,
+        },
+      })
+    } finally {
+      await staged2.cleanup()
+    }
+    expect(updated.installSource?.version).toBe('3.6.0')
+    expect(updated.installSource?.installedAt).toBe(installed.installSource?.installedAt)
+    expect(updated.contentHash).not.toBe(installed.contentHash)
+    const listed = await store.listSkillAssets()
+    expect(listed).toHaveLength(1)
+    expect(listed[0]!.installSource?.version).toBe('3.6.0')
+
+    // 3. Delete cleans up both skill directory and skill-sources.json entry
+    await store.deleteSkillAsset('archify')
+    expect(await store.listSkillAssets()).toEqual([])
   })
 })

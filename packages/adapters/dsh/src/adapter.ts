@@ -14,9 +14,9 @@
  * - Obeys DSH Session Format V4 closed `MessageSource` rules (plain user messages).
  */
 
-import { randomUUID } from 'node:crypto'
-import { mkdir, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { createHash, randomUUID } from 'node:crypto'
+import { cp, mkdir, readdir, rm, writeFile } from 'node:fs/promises'
+import { basename, join } from 'node:path'
 import YAML from 'yaml'
 import type { Context } from '@deepseek-ai/cordis'
 import { installModelSelection, type Agent, type AgentHandle, type AgentOptions } from '@deepseek-ai/dsh-agent'
@@ -37,6 +37,7 @@ import {
   memberDirName,
   PLUGIN_PACKAGE_NAME,
   RESERVED_MCP_TEAM_NAME,
+  sanitizePathSegment,
   TC_TOOL_NAMES,
   type LoadedRolePack,
   type MemberState,
@@ -82,6 +83,19 @@ function getCordisService<T>(ctx: Context | undefined, name: string): T | undefi
     return anyCtx[name] as T | undefined
   } catch {
     return undefined
+  }
+}
+
+function safeDshSkillSlug(skillDir: string, skillName: string): string {
+  const dirBase = basename(skillDir)
+  try {
+    return sanitizePathSegment(dirBase)
+  } catch {
+    try {
+      return sanitizePathSegment(skillName)
+    } catch {
+      return `skill-${createHash('sha256').update(skillDir).digest('hex').slice(0, 10)}`
+    }
   }
 }
 
@@ -646,16 +660,38 @@ export class DshRuntimeAdapter implements RuntimeAdapter {
 
   async materialize(req: MaterializeRequest): Promise<MaterializedRuntime> {
     const dshDir = join(req.runtimeDir, 'dsh')
-    await mkdir(dshDir, { recursive: true })
+    const dshSkillsDir = join(dshDir, 'skills')
+    await mkdir(dshSkillsDir, { recursive: true })
+
+    // Materialize the already-deduplicated effective skills (`member > role > workspace`)
+    // into an isolated per-member directory so Asset Library skills (`source === 'member'`)
+    // are mounted cleanly and never collide with duplicate workspace/role copies.
+    const activeSlugs = new Set<string>()
+    for (const skill of req.role.skills) {
+      const slug = safeDshSkillSlug(skill.skillDir, skill.name)
+      activeSlugs.add(slug)
+      const destDir = join(dshSkillsDir, slug)
+      await rm(destDir, { recursive: true, force: true })
+      await cp(skill.skillDir, destDir, { recursive: true, force: true })
+    }
+    try {
+      const existingEntries = await readdir(dshSkillsDir, { withFileTypes: true })
+      for (const entry of existingEntries) {
+        if (!activeSlugs.has(entry.name)) {
+          await rm(join(dshSkillsDir, entry.name), { recursive: true, force: true })
+        }
+      }
+    } catch {
+      // non-fatal stale skill cleanup
+    }
+
     const preset = buildDshMemberPreset(req, {
       includeLegacyToolPresentation: shouldMountLegacyToolPresentation(this.deps.ctx, this.deps.dshVersion),
     })
     const allowedTools = computeDshAllowedTools(req.role, req.allowedTbTools)
     const skillDirs = [
       ...new Set([
-        ...(req.role.config.skills.inheritWorkspaceSkills ? [join(req.team.workspacePath, '.agents', 'skills')] : []),
-        ...req.role.config.skills.roots.map(r => join(req.role.packPath, r)),
-        join(req.role.packPath, 'skills'),
+        dshSkillsDir,
         join(req.memberRootDir, '.agents', 'skills'),
       ]),
     ]

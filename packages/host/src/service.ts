@@ -35,6 +35,7 @@ import {
   teamDirName,
   type AcceptanceChecklistItem,
   type Approval,
+  type BuiltinSkillPresetKey,
   type ChangeNotification,
   type ChangeScope,
   type Delivery,
@@ -110,6 +111,7 @@ import { resolveMcpSecrets, RolePackStore, type RolePackSaveInput } from './role
 import { McpRuntimeManager, parseNpxPackageInvocation, sanitizeManagedCacheSlug } from './mcp-runtime-cache.js'
 import { McpToolInspector } from './mcp-tool-inspector.js'
 import { LibraryStore, type LibraryMcpAssetSaveInput, type LibrarySkillAssetSaveInput } from './library-store.js'
+import { LibrarySkillInstaller } from './skill-installer.js'
 import {
   detectDefaultVerificationCommands,
   formatProjectSpecPromptSection,
@@ -356,6 +358,7 @@ export class TeamCraftEngine {
   readonly library: LibraryStore
   readonly mcpRuntime: McpRuntimeManager
   readonly mcpTools: McpToolInspector
+  readonly skillInstaller: LibrarySkillInstaller
   readonly worktrees: WorktreeManager
   readonly bridgeServer: TeamBridgeServer
   readonly fileLeases = new SharedFileLeaseManager()
@@ -411,6 +414,7 @@ export class TeamCraftEngine {
     this.library = new LibraryStore(join(this.dataDir, 'library'))
     this.mcpRuntime = new McpRuntimeManager({ cacheRootDir: join(this.dataDir, 'mcp-runtime') })
     this.mcpTools = new McpToolInspector(join(this.dataDir, 'mcp-runtime'))
+    this.skillInstaller = new LibrarySkillInstaller({ stagingRootDir: join(this.dataDir, 'library', '.staging') })
     this.worktrees = new WorktreeManager(join(this.dataDir, 'worktrees'))
     this.bridgeServer = new TeamBridgeServer({
       dispatch: async ({ memberId, toolName, args }) => this.executeToolCall(memberId, toolName, args),
@@ -1433,6 +1437,32 @@ export class TeamCraftEngine {
       await this.markReferencingMembersStale('skill', saved.id)
     }
     return saved
+  }
+
+  async installLibrarySkillPreset(input: {
+    readonly presetKey: BuiltinSkillPresetKey
+    readonly forceUpdate?: boolean
+  }): Promise<LibrarySkillAsset> {
+    const staged = await this.skillInstaller.stagePreset(input.presetKey)
+    try {
+      const saved = await this.library.installSkillFromDirectory({
+        id: staged.preset.id,
+        sourceDir: staged.stagedSkillDir,
+        allowOverwrite: input.forceUpdate === true,
+        installSource: {
+          presetKey: staged.preset.key,
+          provider: 'npx-skills',
+          source: staged.resolvedSource,
+          skillName: staged.preset.skillName,
+          ...(staged.version ? { version: staged.version } : {}),
+          repository: staged.preset.repository,
+        },
+      })
+      await this.markReferencingMembersStale('skill', saved.id)
+      return saved
+    } finally {
+      await staged.cleanup()
+    }
   }
 
   async readLibrarySkillFile(assetId: string, relativePath: string) {

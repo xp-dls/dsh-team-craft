@@ -2,6 +2,7 @@
 
 import type {
   Approval,
+  BuiltinSkillPresetKey,
   HealthSnapshot,
   HumanGateMode,
   LibraryMcpAsset,
@@ -181,6 +182,7 @@ export interface TeamCraftClientApi {
     deleteFiles?: readonly string[]
     mode?: 'create' | 'edit'
   }): Promise<LibrarySkillAsset>
+  installLibrarySkillPreset?(req: { presetKey: BuiltinSkillPresetKey; forceUpdate?: boolean }): Promise<LibrarySkillAsset>
   readLibrarySkillFile?(req: { assetId: string; relativePath: string }): Promise<RoleSkillFileContent>
   deleteLibrarySkillAsset?(req: { assetId: string }): Promise<void>
   listRunEvents(runId: string, afterSeq?: number): Promise<RunEvent[]>

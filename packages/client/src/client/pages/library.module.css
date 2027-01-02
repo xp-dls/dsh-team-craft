@@ -101,10 +101,15 @@
   border-color: var(--blue);
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--blue) 13%, transparent);
 }
-.tools .search { width: clamp(200px, 29cqw, 300px); }
+.tabTools {
+  display: flex;
+  align-items: center;
+  margin-top: 14px;
+}
+.tabTools .search { width: min(320px, 100%); }
 .search svg, .entry svg { flex: none; }
-.tools > button svg, .tools .search svg { width: 16px; height: 16px; }
-.tools .search input, .bindingBox .search input[type=search] {
+.tools > button svg, .search svg { width: 16px; height: 16px; }
+.search input[type=search], .bindingBox .search input[type=search] {
   flex: 1;
   min-width: 0;
   font: inherit;
@@ -288,8 +293,7 @@
 }
 @container (max-width: 610px) {
   .grid { grid-template-columns: minmax(0,1fr); gap: 8px; }
-  .tools { flex: 1 1 100%; gap: 6px; }
-  .tools .search { flex: 1; }
+  .tabTools .search { width: 100%; }
   .section { margin-top: 20px; }
   .page h1 { font-size: 18px; }
   .page .grid .entry { padding: 10px 12px; }
