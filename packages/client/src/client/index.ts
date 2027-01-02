@@ -253,6 +253,7 @@ function registerUi(ctx: ClientContext): void {
     previewRolePack: (teamId, roleId, scope) => callRemote('previewRolePack', { teamId, roleId, scope }),
     probeMcpStatus: req => callRemote('probeMcpStatus', req ?? {}),
     prepareMcpCache: req => callRemote('prepareMcpCache', req),
+    inspectLibraryMcpTools: req => callRemote('inspectLibraryMcpTools', req),
     listLibraryAssets: req => callRemote('listLibraryAssets', req ?? {}),
     saveLibraryMcpAsset: req => callRemote('saveLibraryMcpAsset', req),
     deleteLibraryMcpAsset: async req => {

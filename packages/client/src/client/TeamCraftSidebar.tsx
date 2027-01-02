@@ -800,13 +800,6 @@ export function TeamCraftSidebar({
             </button>
             <button
               type="button"
-              className={`${styles.tcSidebarNavBtn} ${nav.page === 'library' && !nav.viewingMemberSessionId ? styles.tcSidebarNavBtnActive : ''}`}
-              onClick={() => onSelectPage('library')}
-            >
-              <span>{t('tabLibrary')}</span>
-            </button>
-            <button
-              type="button"
               className={`${styles.tcSidebarNavBtn} ${nav.page === 'runs' && !nav.viewingMemberSessionId ? styles.tcSidebarNavBtnActive : ''}`}
               onClick={() => onSelectPage('runs')}
             >
@@ -818,6 +811,13 @@ export function TeamCraftSidebar({
               onClick={() => onSelectPage('settings')}
             >
               <span>{t('tabSettings')}</span>
+            </button>
+            <button
+              type="button"
+              className={`${styles.tcSidebarNavBtn} ${nav.page === 'library' && !nav.viewingMemberSessionId ? styles.tcSidebarNavBtnActive : ''}`}
+              onClick={() => onSelectPage('library')}
+            >
+              <span>{t('tabLibrary')}</span>
             </button>
           </div>
         )}

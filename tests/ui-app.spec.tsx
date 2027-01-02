@@ -697,7 +697,7 @@ describe('TeamCraftApp Multi-Project Sidebar & Pages Web UI', () => {
     expect(collapsedNavButtons).toEqual(['Tasks', 'Approvals', 'More'])
     fireEvent.click(screen.getByRole('button', { name: 'More' }))
     const expandedNavButtons = Array.from(nav.querySelectorAll('button')).map(btn => btn.textContent?.replace(/\d+$/, '').trim())
-    expect(expandedNavButtons).toEqual(['Tasks', 'Approvals', 'More', 'Roles & Members', 'Project Specs', 'Asset Library', 'Runs', 'Settings & Health'])
+    expect(expandedNavButtons).toEqual(['Tasks', 'Approvals', 'More', 'Roles & Members', 'Project Specs', 'Runs', 'Settings & Health', 'Asset Library'])
 
     // Conversation header has NO thread switcher, NO New Chat, NO Refresh, and HAS Right Sidebar toggle button
     expect(screen.queryByLabelText('Thread:')).toBeNull()
@@ -3968,7 +3968,7 @@ describe('TeamCraftApp Multi-Project Sidebar & Pages Web UI', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Asset Library' }))
     fireEvent.click(await screen.findByRole('button', { name: /GitHub MCP \(Work\)/ }))
     expect(await screen.findByText(/ghp_••••9988/)).toBeTruthy()
-    expect(screen.getByText('Read only')).toBeTruthy()
+    expect(screen.queryByText('Read only')).toBeNull()
     expect(screen.queryByRole('dialog')).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Back · Asset Library' }))
     expect(screen.queryByRole('button', { name: /workbuddy-pptx/ })).toBeNull()
@@ -4105,5 +4105,106 @@ describe('TeamCraftApp Multi-Project Sidebar & Pages Web UI', () => {
     const customCall = saveLibraryMcpAsset.mock.calls[1]![0]
     expect(customCall.config).toEqual({ transport: 'stdio', command: 'npx', args: ['-y', 'demo-mcp'] })
     expect(customCall.secretSlots?.[0]).toMatchObject({ target: 'env', fieldName: 'API_KEY', prefix: '' })
+  })
+
+  it('places Asset Library below Settings & Health, shows member-only notice, auto-preinstalls created stdio MCPs, and displays discovered tools', async () => {
+    const snap = buildFixtureSnapshot()
+    const assets: Array<import('@magic-agents/dsh-team-craft/shared').LibraryMcpAsset> = []
+    let ready = false
+
+    const makeStatus = () => ({
+      platform: 'win32',
+      nodeAvailable: true,
+      chromeAvailable: true,
+      playwrightBrowserAvailable: true,
+      githubTokenConfigured: false,
+      servers: Object.fromEntries(
+        assets.map(a => [
+          a.id,
+          {
+            name: a.id,
+            transport: a.config.transport,
+            state: ready ? ('ready' as const) : ('needs-cache' as const),
+            source: ready ? ('managed-cache' as const) : ('missing' as const),
+            version: ready ? '0.0.88' : undefined,
+            canPrepare: true,
+          },
+        ]),
+      ),
+    })
+
+    const saveLibraryMcpAsset = vi.fn(async (input: Parameters<NonNullable<TeamCraftClientApi['saveLibraryMcpAsset']>>[0]) => {
+      const saved = { ...input, updatedAt: new Date().toISOString(), contentHash: 'pw-hash-1' }
+      assets.push(saved)
+      return saved
+    })
+    const prepareMcpCache = vi.fn(async () => {
+      ready = true
+      return makeStatus()
+    })
+    const inspectLibraryMcpTools = vi.fn(async ({ assetId }: { assetId: string }) => ({
+      assetId,
+      contentHash: 'pw-hash-1',
+      discoveredAt: new Date().toISOString(),
+      tools: [
+        { name: 'browser_navigate', description: 'Navigate to a URL in Playwright' },
+        { name: 'browser_snapshot', description: 'Capture accessibility snapshot' },
+      ],
+    }))
+    const deleteLibraryMcpAsset = vi.fn(async ({ assetId }: { assetId: string }) => {
+      const idx = assets.findIndex(a => a.id === assetId)
+      if (idx >= 0) assets.splice(idx, 1)
+    })
+    const listLibraryAssets = async () => ({
+      library: { mcpAssets: assets.slice(), skillAssets: [] },
+      mcpStatus: makeStatus(),
+    })
+
+    render(
+      <TeamCraftApp
+        api={makeMockApi(snap, { listLibraryAssets, saveLibraryMcpAsset, deleteLibraryMcpAsset, prepareMcpCache, inspectLibraryMcpTools })}
+        initialTeamId="team-1"
+        locale="en-US"
+      />,
+    )
+
+    // 1. Sidebar More menu has Asset Library directly below Settings & Health
+    fireEvent.click(await screen.findByRole('button', { name: 'More' }))
+    const moreButtons = Array.from(document.querySelectorAll('button')).map(b => b.textContent?.trim())
+    const settingsIdx = moreButtons.indexOf('Settings & Health')
+    const libraryIdx = moreButtons.indexOf('Asset Library')
+    expect(settingsIdx).toBeGreaterThan(-1)
+    expect(libraryIdx).toBe(settingsIdx + 1)
+
+    // 2. Asset Library displays member-only notice
+    fireEvent.click(screen.getByRole('button', { name: 'Asset Library' }))
+    expect(await screen.findByRole('note')).toHaveProperty(
+      'textContent',
+      expect.stringContaining('only be attached to individual members'),
+    )
+
+    // 3. Creating Playwright MCP triggers auto-preinstall -> tool discovery -> renders tools & descriptions
+    const addPw = await screen.findByRole('button', { name: 'Add Playwright MCP' })
+    await waitFor(() => expect(addPw).toHaveProperty('disabled', false))
+    fireEvent.click(addPw)
+    fireEvent.click(screen.getByRole('button', { name: 'Create connection' }))
+
+    await waitFor(() => expect(prepareMcpCache).toHaveBeenCalledWith({ libraryAssetId: 'playwright', forceUpdate: false }))
+    await waitFor(() => expect(inspectLibraryMcpTools).toHaveBeenCalledWith({ assetId: 'playwright', forceRefresh: false }))
+    expect(await screen.findByText('browser_navigate')).toBeTruthy()
+    expect(screen.getByText('Navigate to a URL in Playwright')).toBeTruthy()
+    expect(screen.getByText('browser_snapshot')).toBeTruthy()
+
+    // 4. Verify section order (no Connected accounts for accountless MCP: Linked members -> Tools -> Connection)
+    const sectionHeadings = Array.from(document.querySelectorAll('h3')).map(h => h.textContent?.trim())
+    expect(sectionHeadings).toEqual(['Linked members 0', 'Tools 2', 'Connection settings'])
+
+    // 5. Delete action sits inside "..." menu next to Edit and opens a confirmation modal dialog
+    fireEvent.click(screen.getByRole('button', { name: 'More actions' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
+    const confirmDialog = await screen.findByRole('dialog')
+    expect(within(confirmDialog).getByText(/Delete MCP asset "Playwright MCP"/)).toBeTruthy()
+    fireEvent.click(within(confirmDialog).getByRole('button', { name: 'Delete' }))
+    await waitFor(() => expect(deleteLibraryMcpAsset).toHaveBeenCalledWith({ assetId: 'playwright' }))
   })
 })

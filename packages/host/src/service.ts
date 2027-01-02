@@ -50,6 +50,7 @@ import {
   type McpServerConfig,
   type McpServerStatusEntry,
   type McpStatusSnapshot,
+  type McpToolCatalogEntry,
   type Member,
   type MemberLibraryBindings,
   type MemberScope,
@@ -106,7 +107,8 @@ import {
   type PlannedDeliveryBucket,
 } from './queue-planner.js'
 import { resolveMcpSecrets, RolePackStore, type RolePackSaveInput } from './rolepack-store.js'
-import { McpRuntimeManager, parseNpxPackageInvocation } from './mcp-runtime-cache.js'
+import { McpRuntimeManager, parseNpxPackageInvocation, sanitizeManagedCacheSlug } from './mcp-runtime-cache.js'
+import { McpToolInspector } from './mcp-tool-inspector.js'
 import { LibraryStore, type LibraryMcpAssetSaveInput, type LibrarySkillAssetSaveInput } from './library-store.js'
 import {
   detectDefaultVerificationCommands,
@@ -353,6 +355,7 @@ export class TeamCraftEngine {
   readonly rolePacks: RolePackStore
   readonly library: LibraryStore
   readonly mcpRuntime: McpRuntimeManager
+  readonly mcpTools: McpToolInspector
   readonly worktrees: WorktreeManager
   readonly bridgeServer: TeamBridgeServer
   readonly fileLeases = new SharedFileLeaseManager()
@@ -407,6 +410,7 @@ export class TeamCraftEngine {
     this.rolePacks = new RolePackStore(join(this.dataDir, 'roles'), options.bundledRolesDir)
     this.library = new LibraryStore(join(this.dataDir, 'library'))
     this.mcpRuntime = new McpRuntimeManager({ cacheRootDir: join(this.dataDir, 'mcp-runtime') })
+    this.mcpTools = new McpToolInspector(join(this.dataDir, 'mcp-runtime'))
     this.worktrees = new WorktreeManager(join(this.dataDir, 'worktrees'))
     this.bridgeServer = new TeamBridgeServer({
       dispatch: async ({ memberId, toolName, args }) => this.executeToolCall(memberId, toolName, args),
@@ -1131,6 +1135,88 @@ export class TeamCraftEngine {
     return this.mcpRuntime.probeMcpStatus(mcp, this.resolveSecret)
   }
 
+  async inspectLibraryMcpTools(input: {
+    readonly assetId: string
+    readonly accountId?: string
+    readonly forceRefresh?: boolean
+  }): Promise<McpToolCatalogEntry> {
+    const cleanId = input.assetId.trim().toLowerCase()
+    const assets = await this.library.listMcpAssets()
+    const asset = assets.find(a => a.id === cleanId)
+    if (!asset) {
+      throw new TeamCraftError('library/not-found', `MCP asset "${input.assetId}" was not found`)
+    }
+
+    let selectedAccountId = input.accountId?.trim() || undefined
+    if (asset.secretSlots && asset.secretSlots.length > 0) {
+      const unavailable = this.library.unavailableAccounts(asset, this.resolveSecret)
+      const accountIds = [...new Set(asset.secretSlots.map(s => s.accountId ?? 'default'))]
+      if (selectedAccountId) {
+        if (!accountIds.includes(selectedAccountId) || unavailable.has(selectedAccountId)) {
+          return {
+            assetId: asset.id,
+            contentHash: asset.contentHash,
+            tools: [],
+            discoveredAt: new Date().toISOString(),
+            error: 'needs-auth',
+          }
+        }
+      } else {
+        selectedAccountId = accountIds.find(id => !unavailable.has(id))
+        if (!selectedAccountId) {
+          return {
+            assetId: asset.id,
+            contentHash: asset.contentHash,
+            tools: [],
+            discoveredAt: new Date().toISOString(),
+            error: 'needs-auth',
+          }
+        }
+      }
+    }
+
+    const resolved = await this.library.resolveMcpAssetForRuntime(
+      asset.id,
+      this.resolveSecret,
+      selectedAccountId,
+      { requireCredentials: true },
+    )
+    if (!resolved) {
+      throw new TeamCraftError('library/not-found', `MCP asset "${input.assetId}" was not found`)
+    }
+
+    let inspectConfig = resolved.config
+    let cacheHash = asset.contentHash
+    if (inspectConfig.transport === 'stdio' && inspectConfig.command) {
+      const parsed = parseNpxPackageInvocation(inspectConfig.command, inspectConfig.args)
+      if (parsed) {
+        const cachedPkg = await this.mcpRuntime.resolveCachedPackage(parsed)
+        if (!cachedPkg) {
+          return {
+            assetId: asset.id,
+            contentHash: asset.contentHash,
+            tools: [],
+            discoveredAt: new Date().toISOString(),
+            error: 'not-installed',
+          }
+        }
+        cacheHash = `${asset.contentHash}:${cachedPkg.version ?? 'cached'}`
+      }
+      const prepared = await this.mcpRuntime.prepareRuntimeMcp(
+        { mcpServers: { [resolved.serverKey]: inspectConfig } },
+        { autoInstallOnMiss: false },
+      )
+      inspectConfig = prepared.mcpServers[resolved.serverKey] ?? inspectConfig
+    }
+
+    return this.mcpTools.inspect({
+      assetId: asset.id,
+      contentHash: cacheHash,
+      server: inspectConfig,
+      forceRefresh: input.forceRefresh,
+    })
+  }
+
   private async probeLibraryMcpStatus(snapshot?: LibrarySnapshot): Promise<McpStatusSnapshot> {
     const assets = snapshot?.mcpAssets ?? await this.library.listMcpAssets()
     const syntheticMcp: Record<string, McpServerConfig> = {}
@@ -1283,6 +1369,40 @@ export class TeamCraftEngine {
     }
   }
 
+  private async isManagedMcpPackageStillReferenced(slug: string): Promise<boolean> {
+    const matchesSlug = (server: McpServerConfig | undefined): boolean => {
+      if (!server || server.transport !== 'stdio' || !server.command) return false
+      const parsed = parseNpxPackageInvocation(server.command, server.args)
+      return Boolean(parsed && sanitizeManagedCacheSlug(parsed.packageName, parsed.requestedVersion) === slug)
+    }
+
+    const remainingAssets = await this.library.listMcpAssets()
+    if (remainingAssets.some(asset => matchesSlug(asset.config))) {
+      return true
+    }
+
+    const globalRoles = await this.rolePacks.listAllScopedRoles().catch(() => [])
+    if (globalRoles.some(role => Object.values(role.mcp.mcpServers).some(matchesSlug))) {
+      return true
+    }
+
+    const seenWorkspaces = new Set<string>()
+    for (const team of this.store.listTeams()) {
+      if (!team.workspacePath || seenWorkspaces.has(team.workspacePath)) continue
+      seenWorkspaces.add(team.workspacePath)
+      const scopedRoles = await this.rolePacks.listAllScopedRoles(team.workspacePath, team.id).catch(() => [])
+      if (
+        scopedRoles.some(
+          role => role.scope === 'project' && Object.values(role.mcp.mcpServers).some(matchesSlug),
+        )
+      ) {
+        return true
+      }
+    }
+
+    return false
+  }
+
   async deleteLibraryMcpAsset(assetId: string): Promise<void> {
     const cleanId = assetId.trim().toLowerCase()
     const refs = this.listActiveMembersReferencingAsset('mcp', cleanId)
@@ -1290,7 +1410,19 @@ export class TeamCraftEngine {
       const handles = [...new Set(refs.map(r => `@${r.member.handle}`))].join(', ')
       throw new TeamCraftError('library/in-use', `MCP asset "${cleanId}" is still used by member(s): ${handles}`)
     }
+    const target = (await this.library.listMcpAssets()).find(a => a.id === cleanId)
     await this.library.deleteMcpAsset(cleanId)
+    await this.mcpTools.deleteAssetCache(cleanId)
+
+    if (target?.config.transport === 'stdio' && target.config.command) {
+      const parsed = parseNpxPackageInvocation(target.config.command, target.config.args)
+      if (parsed) {
+        const slug = sanitizeManagedCacheSlug(parsed.packageName, parsed.requestedVersion)
+        if (!(await this.isManagedMcpPackageStillReferenced(slug))) {
+          await this.mcpRuntime.removeManagedPackageCache(parsed)
+        }
+      }
+    }
   }
 
   async saveLibrarySkillAsset(input: LibrarySkillAssetSaveInput): Promise<LibrarySkillAsset> {

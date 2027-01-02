@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { assertInsideRoot, memberDirName, validateRolePackConfig } from '@magic-agents/dsh-team-craft/shared'
-import { TeamCraftEngine, LibraryStore, McpRuntimeManager, parseNpxPackageInvocation, resolveMcpSecrets, RolePackStore, SecretVault, WorktreeManager } from '@magic-agents/dsh-team-craft/host'
+import { inspectHttpMcpTools, inspectStdioMcpTools, LibraryStore, McpRuntimeManager, McpToolInspector, parseNpxPackageInvocation, resolveMcpSecrets, RolePackStore, SecretVault, TeamCraftEngine, WorktreeManager } from '@magic-agents/dsh-team-craft/host'
 
 const tempDirs: string[] = []
 
@@ -915,5 +915,170 @@ budget:
     expect(warnings.some(w => w.includes('secret-tool'))).toBe(true)
     const coldLinuxVault = new SecretVault(join(linuxDir, 'secrets.json'), { platform: 'linux', onWarning: () => undefined })
     expect(await coldLinuxVault.read({ strict: true })).toEqual({ 'mcp:ci': 'ci-super-secret' })
+  })
+
+  it('discovers MCP tools and descriptions over stdio and Streamable HTTP and caches them on disk', async () => {
+    const dir = await makeTempDir('tc-mcp-tools-')
+    const fakeServer = join(dir, 'fake-mcp.mjs')
+    await writeFile(
+      fakeServer,
+      [
+        "import { createInterface } from 'node:readline'",
+        'console.log("startup banner that must be ignored")',
+        'const rl = createInterface({ input: process.stdin })',
+        'rl.on("line", line => {',
+        '  const msg = JSON.parse(line)',
+        '  if (msg.method === "initialize") {',
+        '    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: "2024-11-05", capabilities: { tools: {} } } }) + "\\n")',
+        '  } else if (msg.method === "tools/list") {',
+        '    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { tools: [{ name: "browser_navigate", description: "Navigate to a URL" }, { name: "browser_click", description: "Click an element" }] } }) + "\\n")',
+        '  }',
+        '})',
+      ].join('\n'),
+      'utf8',
+    )
+
+    const stdioTools = await inspectStdioMcpTools({
+      transport: 'stdio',
+      command: process.execPath,
+      args: [fakeServer],
+    })
+    expect(stdioTools).toEqual([
+      { name: 'browser_navigate', description: 'Navigate to a URL' },
+      { name: 'browser_click', description: 'Click an element' },
+    ])
+
+    // Disk + memory caching via McpToolInspector
+    const inspector = new McpToolInspector(dir)
+    const first = await inspector.inspect({
+      assetId: 'playwright',
+      contentHash: 'h1',
+      server: { transport: 'stdio', command: process.execPath, args: [fakeServer] },
+    })
+    expect(first.tools).toHaveLength(2)
+    // Cold inspector reads cached tools without spawning a missing binary when contentHash matches
+    const coldInspector = new McpToolInspector(dir)
+    const cached = await coldInspector.inspect({
+      assetId: 'playwright',
+      contentHash: 'h1',
+      server: { transport: 'stdio', command: 'nonexistent-cmd-should-not-run' },
+    })
+    expect(cached.tools).toEqual(stdioTools)
+
+    // Streamable HTTP MCP (SSE response format)
+    let calls = 0
+    const httpTools = await inspectHttpMcpTools(
+      { transport: 'http', url: 'https://mcp.example.org/mcp', headers: { Authorization: 'Bearer tok' } },
+      {
+        fetchImpl: (async (_url, init) => {
+          calls += 1
+          const body = JSON.parse(String(init?.body ?? '{}')) as { id?: number; method?: string }
+          if (body.method === 'initialize') {
+            return new Response(
+              `event: message\ndata: ${JSON.stringify({ jsonrpc: '2.0', id: body.id, result: { protocolVersion: '2024-11-05' } })}\n\n`,
+              { status: 200, headers: { 'content-type': 'text/event-stream', 'mcp-session-id': 'sess-1' } },
+            )
+          }
+          if (body.method === 'notifications/initialized') {
+            return new Response(null, { status: 202 })
+          }
+          return new Response(
+            JSON.stringify({ jsonrpc: '2.0', id: body.id, result: { tools: [{ name: 'list_issues', description: 'List repo issues' }] } }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          )
+        }) as typeof fetch,
+      },
+    )
+    expect(calls).toBe(3)
+    expect(httpTools).toEqual([{ name: 'list_issues', description: 'List repo issues' }])
+  })
+
+  it('auto-cleans managed MCP cache directory on asset deletion only when zero assets or roles reference the package', async () => {
+    const dataDir = await makeTempDir('tc-zero-ref-host-')
+    const wsDir = await makeTempDir('tc-zero-ref-ws-')
+    const engine = new TeamCraftEngine({
+      dataDir,
+      bundledRolesDir: resolve(import.meta.dirname, '..', 'roles'),
+      bridgeScriptPath: resolve(import.meta.dirname, '..', 'packages/bridge/src/cli.ts'),
+      adapters: {},
+    })
+    await engine.start()
+    try {
+      await engine.initTeam({
+        workspaceId: 'zero-ref-ws',
+        name: 'ZeroRef',
+        workMode: 'office',
+        workspacePath: wsDir,
+      })
+
+      // Seed a fake managed cache directory for `demo-zero-ref-mcp@latest`
+      const managedDir = join(dataDir, 'mcp-runtime', 'demo-zero-ref-mcp')
+      const pkgDir = join(managedDir, 'node_modules', 'demo-zero-ref-mcp')
+      await mkdir(pkgDir, { recursive: true })
+      await writeFile(
+        join(pkgDir, 'package.json'),
+        JSON.stringify({ name: 'demo-zero-ref-mcp', version: '1.0.0', bin: 'index.js' }),
+        'utf8',
+      )
+      await writeFile(join(pkgDir, 'index.js'), '#!/usr/bin/env node\n', 'utf8')
+
+      // 1. Two assets reference the same npm package
+      const cfg = { transport: 'stdio' as const, command: 'npx', args: ['-y', 'demo-zero-ref-mcp@latest'] }
+      await engine.saveLibraryMcpAsset({ id: 'demo-a', name: 'Demo A', serverKey: 'demo', config: cfg, mode: 'create' })
+      await engine.saveLibraryMcpAsset({ id: 'demo-b', name: 'Demo B', serverKey: 'demo', config: cfg, mode: 'create' })
+
+      // Deleting demo-a keeps managed cache because demo-b still references it
+      await engine.deleteLibraryMcpAsset('demo-a')
+      expect(await readFile(join(pkgDir, 'package.json'), 'utf8')).toContain('demo-zero-ref-mcp')
+
+      // Deleting demo-b drops references to zero -> managed cache is automatically removed
+      await engine.deleteLibraryMcpAsset('demo-b')
+      await expect(readFile(join(pkgDir, 'package.json'), 'utf8')).rejects.toThrow()
+
+      // 2. If a RolePack references the package, deleting the sole library asset preserves managed cache
+      const team = engine.store.listTeams()[0]!
+      await mkdir(pkgDir, { recursive: true })
+      await writeFile(
+        join(pkgDir, 'package.json'),
+        JSON.stringify({ name: 'demo-zero-ref-mcp', version: '1.0.0', bin: 'index.js' }),
+        'utf8',
+      )
+      await writeFile(join(pkgDir, 'index.js'), '#!/usr/bin/env node\n', 'utf8')
+      await engine.saveRolePack(team.id, {
+        roleId: 'role-uses-demo',
+        scope: 'project',
+        roleYamlText: [
+          'apiVersion: team-craft/v1',
+          'kind: Role',
+          'id: role-uses-demo',
+          'name: Role Uses Demo',
+          'description: Uses demo MCP',
+          'runtime:',
+          '  default: dsh',
+          '  allowed: [dsh]',
+          'capabilities:',
+          '  fs: read',
+          '  shell: readonly',
+          '  network: false',
+          '  mcp: [team, demo]',
+          'workspace:',
+          '  mode: shared',
+          '  branchPrefix: tc/',
+          '  cleanup: keep',
+          'limits:',
+          '  maxTurnsPerRun: 8',
+          '  dailyTokenBudget: 1000000',
+          'charter: AGENTS.md',
+        ].join('\n'),
+        charterText: '# Role',
+        mcpJsonText: JSON.stringify({ mcpServers: { demo: cfg } }),
+        skills: [],
+      })
+      await engine.saveLibraryMcpAsset({ id: 'demo-c', name: 'Demo C', serverKey: 'demo', config: cfg, mode: 'create' })
+      await engine.deleteLibraryMcpAsset('demo-c')
+      expect(await readFile(join(pkgDir, 'package.json'), 'utf8')).toContain('demo-zero-ref-mcp')
+    } finally {
+      await engine.stop()
+    }
   })
 })

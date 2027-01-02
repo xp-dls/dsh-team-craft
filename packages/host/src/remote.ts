@@ -80,6 +80,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo(
       'teamCraft/previewRolePack': directMethod('previewRolePack', 'Preview 3-runtime materialization for a RolePack.', true),
       'teamCraft/probeMcpStatus': directMethod('probeMcpStatus', 'Probe local MCP cache, browser dependencies, and secret readiness.', true),
       'teamCraft/prepareMcpCache': directMethod('prepareMcpCache', 'Preinstall or update managed local MCP runtime cache for npx servers.', true),
+      'teamCraft/inspectLibraryMcpTools': directMethod('inspectLibraryMcpTools', 'Inspect tools and descriptions exposed by an installed global MCP library asset.', true),
       'teamCraft/listLibraryAssets': directMethod('listLibraryAssets', 'List global reusable MCP and Skill library assets with masked secret status.', true),
       'teamCraft/saveLibraryMcpAsset': directMethod('saveLibraryMcpAsset', 'Create or update a global MCP library asset and its host-local secrets.', true),
       'teamCraft/deleteLibraryMcpAsset': directMethod('deleteLibraryMcpAsset', 'Delete an unreferenced global MCP library asset.', true),

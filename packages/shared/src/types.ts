@@ -84,6 +84,19 @@ export interface McpStatusSnapshot {
   readonly servers: Readonly<Record<string, McpServerStatusEntry>>
 }
 
+export interface McpToolInfo {
+  readonly name: string
+  readonly description?: string
+}
+
+export interface McpToolCatalogEntry {
+  readonly assetId: string
+  readonly contentHash: string
+  readonly tools: readonly McpToolInfo[]
+  readonly discoveredAt: string
+  readonly error?: string
+}
+
 export interface LibraryMcpSecretSlot {
   readonly secretId: string
   /** Slots with the same account ID are injected together. Legacy slots form the default account. */

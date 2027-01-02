@@ -83,7 +83,8 @@
   background: color-mix(in srgb, var(--red) 8%, transparent);
 }
 .page button:disabled { cursor: not-allowed; }
-.page .tools [role=group] button { justify-content: flex-start; width: 100%; color: var(--ink); }
+.page .tools [role=group] button, .page .head [role=group] button { justify-content: flex-start; width: 100%; color: var(--ink); }
+.page .head [role=group] button.danger { color: var(--red); }
 .search, .bindingBox label.search {
   min-width: 0;
   display: flex;
@@ -303,3 +304,101 @@
 .fileAction { display: grid; gap: 10px; padding: 14px; border-bottom: 1px solid var(--line); background: var(--tint); }
 .fileAction code { color: var(--soft); font-size: 12px; }
 .page .fileAction h3 { font-size: 14px; }
+
+.notice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+  padding: 9px 12px;
+  border-radius: 9px;
+  border: 1px solid var(--line);
+  background: var(--tint);
+  color: var(--soft);
+  font-size: 12px;
+  line-height: 1.55;
+}
+.notice svg { flex: none; color: var(--blue); width: 15px; height: 15px; }
+
+.toolList {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  max-height: 360px;
+  overflow: auto;
+  scrollbar-width: thin;
+}
+.toolItem {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 10px 14px;
+}
+.toolItem + .toolItem { border-top: 1px solid var(--line); }
+.toolName {
+  font: 12.5px/1.45 var(--dsw-font-mono, Consolas, monospace);
+  font-weight: 600;
+  color: var(--blue);
+}
+.toolDesc {
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--soft);
+  white-space: pre-wrap;
+}
+
+.modalBackdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: rgb(15 28 56 / 28%);
+}
+.modalCard {
+  width: min(400px, calc(100% - 24px));
+  padding: 20px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--paper);
+  color: var(--ink);
+  box-shadow: 0 12px 38px rgb(18 32 64 / 20%);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.modalCard h3 { font-size: 16px; margin: 0; }
+.modalCard p { margin: 0; color: var(--soft); font-size: 13px; line-height: 1.6; }
+.modalActions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 6px;
+}
+.modalActions button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 32px;
+  padding: 6px 14px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--soft);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.modalActions button:enabled:hover { background: var(--hover); color: var(--ink); }
+.modalActions button.dangerSolid {
+  background: var(--red);
+  color: #fff;
+  font-weight: 600;
+}
+.modalActions button.dangerSolid:enabled:hover {
+  background: color-mix(in srgb, var(--red) 86%, #000);
+  color: #fff;
+}

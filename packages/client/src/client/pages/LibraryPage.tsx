@@ -5,6 +5,7 @@ import type {
   LibrarySnapshot,
   McpServerStatusEntry,
   McpStatusSnapshot,
+  McpToolCatalogEntry,
   Member,
   TeamSnapshot,
 } from '@magic-agents/dsh-team-craft/shared'
@@ -58,6 +59,9 @@ export function LibraryPage({
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [deleting, setDeleting] = useState(false)
   const [preparingId, setPreparingId] = useState<string | null>(null)
+  const [toolCatalog, setToolCatalog] = useState<Record<string, McpToolCatalogEntry>>({})
+  const [toolsLoadingId, setToolsLoadingId] = useState<string | null>(null)
+  const autoInspectedRef = React.useRef<Set<string>>(new Set())
   const [error, setError] = useState('')
 
   useEffect(() => {
@@ -117,6 +121,28 @@ export function LibraryPage({
     [snapshots],
   )
 
+  const loadMcpTools = useCallback(async (assetId: string, forceRefresh = false) => {
+    if (!api.inspectLibraryMcpTools) return
+    setToolsLoadingId(assetId)
+    try {
+      const entry = await api.inspectLibraryMcpTools({ assetId, forceRefresh })
+      setToolCatalog(prev => ({ ...prev, [assetId]: entry }))
+    } catch (err) {
+      setToolCatalog(prev => ({
+        ...prev,
+        [assetId]: {
+          assetId,
+          contentHash: '',
+          tools: [],
+          discoveredAt: new Date().toISOString(),
+          error: err instanceof Error ? err.message : String(err),
+        },
+      }))
+    } finally {
+      setToolsLoadingId(curr => (curr === assetId ? null : curr))
+    }
+  }, [api])
+
   async function handlePrepareCache(assetId: string, forceUpdate: boolean) {
     if (!api.prepareMcpCache || preparingId) return
     setPreparingId(assetId)
@@ -124,6 +150,9 @@ export function LibraryPage({
     try {
       const nextStatus = await api.prepareMcpCache({ libraryAssetId: assetId, forceUpdate })
       setMcpStatus(nextStatus)
+      if (nextStatus.servers[assetId]?.state === 'ready' && api.inspectLibraryMcpTools) {
+        void loadMcpTools(assetId, forceUpdate)
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     } finally {
@@ -143,6 +172,26 @@ export function LibraryPage({
   const accounts = accountsFor(mcp)
   const st = mcp ? mcpStatus?.servers[mcp.id] : undefined
   const cached = st?.source === 'global' || st?.source === 'npx-cache' || st?.source === 'managed-cache'
+  const toolsEntry = mcp ? toolCatalog[mcp.id] : undefined
+
+  useEffect(() => {
+    if (!mcp || view?.editing || !api.inspectLibraryMcpTools) return
+    if (preparingId === mcp.id || toolsLoadingId === mcp.id) return
+    if (st?.state !== 'ready') return
+    const key = `${mcp.id}:${mcp.contentHash}:${st.version ?? ''}`
+    if (autoInspectedRef.current.has(key)) return
+    autoInspectedRef.current.add(key)
+    void loadMcpTools(mcp.id, false)
+  }, [mcp, view?.editing, st?.state, st?.version, preparingId, toolsLoadingId, api.inspectLibraryMcpTools, loadMcpTools])
+
+  useEffect(() => {
+    if (!confirmDelete || deleting) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setConfirmDelete(false)
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [confirmDelete, deleting])
 
   function navigate(next: typeof view) {
     setView(next)
@@ -161,9 +210,18 @@ export function LibraryPage({
   }
 
   function afterSave(saved: LibraryMcpAsset | LibrarySkillAsset) {
+    const wasCreating = !view?.asset
+    const prevHash = rawAsset?.contentHash
     navigate({ asset: saved, editing: false })
     void loadLibrary()
     void onRefreshAll().catch(err => setError(String(err)))
+    if ('serverKey' in saved) {
+      if (saved.config.transport === 'stdio' && api.prepareMcpCache && (wasCreating || saved.contentHash !== prevHash)) {
+        void handlePrepareCache(saved.id, false)
+      } else if (api.inspectLibraryMcpTools && (wasCreating || saved.contentHash !== prevHash)) {
+        void loadMcpTools(saved.id, true)
+      }
+    }
   }
 
   async function remove() {
@@ -238,6 +296,10 @@ export function LibraryPage({
           </SkillMenu> : <button type="button" className={libCss.primary} onClick={newSkill}><Icon name="plus" />{t('libNewSkillBtn')}</button>}
         </div>
       </div>
+      <div className={libCss.notice} role="note">
+        <Icon name="info" />
+        <span>{t('libMemberOnlyNotice')}</span>
+      </div>
       <nav className={libCss.tabs} aria-label={t('libHeading')}>
         {(['mcp','skills'] as const).map(tab => {
           const label = t(tab === 'mcp' ? 'libMcpTab' : 'libSkillTab')
@@ -283,6 +345,17 @@ export function LibraryPage({
   }
 
   function detail(item: LibraryMcpAsset | LibrarySkillAsset) {
+    const membersSection = <>
+      <div className={libCss.groupTitle}>
+        <h3>{t('libMembers')} {linked.length}</h3>
+      </div>
+      {!linked.length && <p className={ui.sub}>{t('libNoMembers')}</p>}
+      {linked.map(({ member, teamName }, i) => <div className={libCss.accountRow} key={member.id}>
+        <MemberAvatar avatarId={resolveMemberAvatarId(member, i)} runtime={member.runtime} size={38} />
+        <div className={libCss.meta}><strong>{member.displayName || member.handle}</strong><small>@{member.handle} · {teamName}</small></div>
+        {mcp && <span className={ui.sub}>{accountFor(mcp, member.libraryBindings)?.name}</span>}
+      </div>)}
+    </>
     return <>
       <div className={libCss.head}>
         <div className={libCss.hero}><AssetIcon asset={item} />
@@ -296,49 +369,103 @@ export function LibraryPage({
           <button type="button" className={libCss.primary} onClick={() => navigate({ asset: item, editing: true })}>
             <Icon name="pencil" />{t('rolesEditBtn')}
           </button>
+          <SkillMenu label={t('tasksMoreActions')} trigger={<Icon name="more" />} alignEnd>
+            <button
+              type="button"
+              className={libCss.danger}
+              disabled={!!linked.length}
+              title={linked.length ? t('libDeleteInUseHint') : undefined}
+              onClick={() => setConfirmDelete(true)}
+            >
+              <Icon name="trash" />{t('rolesDeleteBtn')}
+            </button>
+          </SkillMenu>
         </div>
       </div>
       {mcp && <>
+        {accounts.length > 0 && <>
+          <div className={libCss.groupTitle}><h3>{t('libAccounts')} {accounts.length}</h3></div>
+          {accounts.map(a => <div className={libCss.accountRow} key={a.id}>
+            <Icon name="lock" />
+            <div className={libCss.meta}><strong>{a.name}</strong>
+              {a.slots.map(slot => <small key={slot.secretId}>{a.login && a.login + ' · '}
+                {mcp.unavailableAccountIds?.includes(a.id) ? t('libSecretNotConfiguredNoEnv') :
+                  slot.configured ? t('libSecretConfigured', { hint: slot.maskedHint ?? '••••' }) :
+                  slot.fallbackEnvVar ? t('libSecretNotConfigured', { env: slot.fallbackEnvVar }) : t('libSecretNotConfiguredNoEnv')}
+              </small>)}
+            </div>
+            <span className={ui.sub}>{t('libBoundMembers', { count: linked.filter(r => boundAccountId(r.member.libraryBindings, mcp.id) === a.id).length })}</span>
+          </div>)}
+        </>}
+        {membersSection}
+        <div className={libCss.groupTitle}>
+          <h3>{t('libToolsHeading')} {toolsEntry?.tools.length || ''}</h3>
+          {api.inspectLibraryMcpTools && st?.state === 'ready' && (
+            <button
+              type="button"
+              disabled={toolsLoadingId === mcp.id || preparingId === mcp.id}
+              onClick={() => void loadMcpTools(mcp.id, true)}
+            >
+              <Icon name="refresh" />{t('libToolsRefresh')}
+            </button>
+          )}
+        </div>
+        {preparingId === mcp.id || st?.state === 'preparing' ? (
+          <p className={ui.sub}>{t('mcpStatusPreparing')}</p>
+        ) : toolsLoadingId === mcp.id ? (
+          <p className={ui.sub}>{t('libToolsLoading')}</p>
+        ) : st?.state === 'needs-cache' || toolsEntry?.error === 'not-installed' ? (
+          <p className={ui.sub}>{t('libToolsNotInstalled')}</p>
+        ) : st?.state === 'needs-auth' || toolsEntry?.error === 'needs-auth' ? (
+          <p className={ui.sub}>{t('libToolsNeedsAuth')}</p>
+        ) : toolsEntry?.error ? (
+          <p className={ui.error}>{t('libToolsFailed', { error: toolsEntry.error })}</p>
+        ) : toolsEntry && toolsEntry.tools.length > 0 ? (
+          <div className={libCss.toolList}>
+            {toolsEntry.tools.map(tool => (
+              <div key={tool.name} className={libCss.toolItem}>
+                <code className={libCss.toolName}>{tool.name}</code>
+                <small className={libCss.toolDesc}>{tool.description || t('libToolsNoDesc')}</small>
+              </div>
+            ))}
+          </div>
+        ) : toolsEntry ? (
+          <p className={ui.sub}>{t('libToolsEmpty')}</p>
+        ) : (
+          <p className={ui.sub}>{t(st?.state === 'ready' ? 'libToolsLoading' : 'libToolsNotInstalled')}</p>
+        )}
         <div className={libCss.groupTitle}><h3>{t('libConnection')}</h3>{renderMcpStatusBadge(st, mcp.id)}</div>
         <p className={ui.sub}>{mcp.serverKey} · {mcp.config.transport} · {mcp.config.url || mcp.config.command}</p>
         <details><summary>mcp.json</summary><pre>{JSON.stringify(mcp.config, null, 2)}</pre></details>
-        <div className={libCss.groupTitle}><h3>{t('libAccounts')} {accounts.length || ''}</h3></div>
-        {!accounts.length && <p className={ui.sub}>{t('libNoAccount')}</p>}
-        {accounts.map(a => <div className={libCss.accountRow} key={a.id}>
-          <Icon name="lock" />
-          <div className={libCss.meta}><strong>{a.name}</strong>
-            {a.slots.map(slot => <small key={slot.secretId}>{a.login && a.login + ' · '}
-              {mcp.unavailableAccountIds?.includes(a.id) ? t('libSecretNotConfiguredNoEnv') :
-                slot.configured ? t('libSecretConfigured', { hint: slot.maskedHint ?? '••••' }) :
-                slot.fallbackEnvVar ? t('libSecretNotConfigured', { env: slot.fallbackEnvVar }) : t('libSecretNotConfiguredNoEnv')}
-            </small>)}
-          </div>
-          <span className={ui.sub}>{t('libBoundMembers', { count: linked.filter(r => boundAccountId(r.member.libraryBindings, mcp.id) === a.id).length })}</span>
-        </div>)}
       </>}
-      {skill && <SkillPreview skill={skill} api={api} />}
-      <div className={libCss.groupTitle}>
-        <h3>{t('libMembers')} {linked.length}</h3>
-        <span className={libCss.flex}><Icon name="lock" />{t('libReadOnly')}</span>
-      </div>
-      {!linked.length && <p className={ui.sub}>{t('libNoMembers')}</p>}
-      {linked.map(({ member, teamName }, i) => <div className={libCss.accountRow} key={member.id}>
-        <MemberAvatar avatarId={resolveMemberAvatarId(member, i)} runtime={member.runtime} size={38} />
-        <div className={libCss.meta}><strong>{member.displayName || member.handle}</strong><small>@{member.handle} · {teamName}</small></div>
-        {mcp && <span className={ui.sub}>{accountFor(mcp, member.libraryBindings)?.name}</span>}
-      </div>)}
-      <div className={libCss.groupTitle}>
-        {confirmDelete ? <>
-          <span>{t(mcp ? 'libDeleteMcpConfirm' : 'libDeleteSkillConfirm', { name: item.name })}</span>
-          <button type="button" onClick={() => setConfirmDelete(false)} disabled={deleting}>{t('cancel')}</button>
-          <button type="button" className={libCss.danger} onClick={() => void remove()} disabled={deleting}>{t('rolesDeleteBtn')}</button>
-        </> : <>
-          <span className={ui.sub}>{linked.length ? t('libDeleteInUseHint') : ''}</span>
-          <button type="button" className={libCss.danger} disabled={!!linked.length} onClick={() => setConfirmDelete(true)}>
-            <Icon name="trash" />{t('rolesDeleteBtn')}
-          </button>
-        </>}
-      </div>
+      {skill && <>
+        <SkillPreview skill={skill} api={api} />
+        {membersSection}
+      </>}
+      {confirmDelete && (
+        <div
+          className={libCss.modalBackdrop}
+          role="presentation"
+          onClick={() => { if (!deleting) setConfirmDelete(false) }}
+        >
+          <div
+            className={libCss.modalCard}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="tc-lib-del-title"
+            onClick={e => e.stopPropagation()}
+          >
+            <h3 id="tc-lib-del-title">{t('rolesDeleteBtn')}</h3>
+            <p>{t(mcp ? 'libDeleteMcpConfirm' : 'libDeleteSkillConfirm', { name: item.name })}</p>
+            <div className={libCss.modalActions}>
+              <button type="button" onClick={() => setConfirmDelete(false)} disabled={deleting}>{t('cancel')}</button>
+              <button type="button" className={libCss.dangerSolid} onClick={() => void remove()} disabled={deleting}>
+                {t('rolesDeleteBtn')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </>
   }
 

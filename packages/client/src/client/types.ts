@@ -12,6 +12,7 @@ import type {
   MaterializationPreview,
   McpServerConfig,
   McpStatusSnapshot,
+  McpToolCatalogEntry,
   Member,
   MemberLibraryBindings,
   MemberScope,
@@ -157,6 +158,7 @@ export interface TeamCraftClientApi {
   previewRolePack(teamId: string, roleId: string, scope: RoleScope): Promise<MaterializationPreview>
   probeMcpStatus?(req?: { mcpJsonText?: string }): Promise<McpStatusSnapshot>
   prepareMcpCache?(req: { mcpJsonText?: string; serverName?: string; libraryAssetId?: string; forceUpdate?: boolean }): Promise<McpStatusSnapshot>
+  inspectLibraryMcpTools?(req: { assetId: string; accountId?: string; forceRefresh?: boolean }): Promise<McpToolCatalogEntry>
   listLibraryAssets?(req?: { includeStatus?: boolean }): Promise<{ readonly library: LibrarySnapshot; readonly mcpStatus?: McpStatusSnapshot }>
   saveLibraryMcpAsset?(req: {
     id: string

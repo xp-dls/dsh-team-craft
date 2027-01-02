@@ -8,7 +8,7 @@
  */
 
 import { spawn } from 'node:child_process'
-import { access, mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises'
+import { access, mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, delimiter, dirname, extname, isAbsolute, join, resolve } from 'node:path'
 import {
@@ -558,68 +558,85 @@ export class McpRuntimeManager {
 
     const nodeExec = await this.findNodeExecutable()
     const npmCli = await this.findNpmCliScript('npm-cli.js')
-    let command: string
-    let args: string[]
-    let extraEnv: Record<string, string> = {}
 
-    const npmArgs = [
-      'install',
-      '--no-audit',
-      '--no-fund',
-      '--save=false',
-      ...(req.forceUpdate ? [] : ['--prefer-offline']),
-      '--prefix',
-      req.targetDir,
-      req.packageSpec,
-    ]
+    const runNpmInstall = async (extraFlags: readonly string[]): Promise<void> => {
+      const npmArgs = [
+        'install',
+        '--no-audit',
+        '--no-fund',
+        '--save=false',
+        ...extraFlags,
+        '--prefix',
+        req.targetDir,
+        req.packageSpec,
+      ]
 
-    if (nodeExec && npmCli) {
-      command = nodeExec.command
-      args = [npmCli, ...npmArgs]
-      extraEnv = { ...(nodeExec.env ?? {}) }
-    } else {
-      const npmBin = await resolveCommandOnPath('npm', this.platform, this.env)
-      if (!npmBin) {
-        throw new Error('Node.js / npm is not installed or not found on PATH.')
-      }
-      if (this.platform === 'win32' && /\.(?:cmd|bat)$/i.test(npmBin)) {
-        command = this.env.ComSpec || 'cmd.exe'
-        args = ['/d', '/s', '/c', npmBin, ...npmArgs]
+      let command: string
+      let args: string[]
+      let extraEnv: Record<string, string> = {}
+
+      if (nodeExec && npmCli) {
+        command = nodeExec.command
+        args = [npmCli, ...npmArgs]
+        extraEnv = { ...(nodeExec.env ?? {}) }
       } else {
-        command = npmBin
-        args = npmArgs
+        const npmBin = await resolveCommandOnPath('npm', this.platform, this.env)
+        if (!npmBin) {
+          throw new Error('Node.js / npm is not installed or not found on PATH.')
+        }
+        if (this.platform === 'win32' && /\.(?:cmd|bat)$/i.test(npmBin)) {
+          command = this.env.ComSpec || 'cmd.exe'
+          args = ['/d', '/s', '/c', npmBin, ...npmArgs]
+        } else {
+          command = npmBin
+          args = npmArgs
+        }
       }
+
+      await new Promise<void>((resolvePromise, reject) => {
+        const child = spawn(command, args, {
+          cwd: req.targetDir,
+          windowsHide: true,
+          stdio: ['ignore', 'pipe', 'pipe'],
+          env: { ...this.env, ...extraEnv },
+        })
+        let stderr = ''
+        const timer = setTimeout(() => {
+          child.kill()
+          reject(new Error(`Timed out installing MCP package "${req.packageSpec}" after 180s.`))
+        }, 180_000)
+
+        child.stderr?.on('data', chunk => {
+          if (stderr.length < 4000) stderr += String(chunk)
+        })
+        child.on('error', err => {
+          clearTimeout(timer)
+          reject(err)
+        })
+        child.on('close', code => {
+          clearTimeout(timer)
+          if (code === 0) {
+            resolvePromise()
+          } else {
+            reject(new Error(`npm install "${req.packageSpec}" failed (exit ${code}): ${stderr.trim() || 'unknown error'}`))
+          }
+        })
+      })
     }
 
-    await new Promise<void>((resolvePromise, reject) => {
-      const child = spawn(command, args, {
-        cwd: req.targetDir,
-        windowsHide: true,
-        stdio: ['ignore', 'pipe', 'pipe'],
-        env: { ...this.env, ...extraEnv },
-      })
-      let stderr = ''
-      const timer = setTimeout(() => {
-        child.kill()
-        reject(new Error(`Timed out installing MCP package "${req.packageSpec}" after 180s.`))
-      }, 180_000)
-
-      child.stderr?.on('data', chunk => {
-        if (stderr.length < 4000) stderr += String(chunk)
-      })
-      child.on('error', err => {
-        clearTimeout(timer)
-        reject(err)
-      })
-      child.on('close', code => {
-        clearTimeout(timer)
-        if (code === 0) {
-          resolvePromise()
-        } else {
-          reject(new Error(`npm install "${req.packageSpec}" failed (exit ${code}): ${stderr.trim() || 'unknown error'}`))
-        }
-      })
-    })
+    try {
+      await runNpmInstall([])
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err)
+      // Stale local npm packument caches (e.g. user `.npmrc` prefer-offline or recently published
+      // transitive alpha deps like `@playwright/mcp` -> `playwright@*-alpha-*`) trigger ETARGET.
+      // Retry once with `--prefer-online` to refresh registry metadata while reusing cached tarballs.
+      if (/\b(?:ETARGET|notarget)\b/i.test(msg)) {
+        await runNpmInstall(['--prefer-online'])
+        return
+      }
+      throw err
+    }
   }
 
   /**
@@ -688,6 +705,23 @@ export class McpRuntimeManager {
         this.inFlight.delete(key)
       }
     }
+  }
+
+  /**
+   * Remove Team Craft's managed local cache directory for a package spec.
+   * Never touches global `node_modules` or npm's `_npx` cache.
+   */
+  async removeManagedPackageCache(invocation: ParsedNpxInvocation): Promise<boolean> {
+    const key = this.inflightKey(invocation.packageName, invocation.requestedVersion)
+    const active = this.inFlight.get(key)
+    if (active) {
+      await active.catch(() => undefined)
+    }
+    this.lastErrors.delete(key)
+    const managedDir = this.managedDirFor(invocation.packageName, invocation.requestedVersion)
+    if (!(await isDir(managedDir))) return false
+    await rm(managedDir, { recursive: true, force: true })
+    return true
   }
 
   /**

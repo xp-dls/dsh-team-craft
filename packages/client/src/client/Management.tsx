@@ -30,6 +30,7 @@ const icons = {
   pencil: 'M4 15.5 16.5 3a2 2 0 0 1 3 0L21 4.5a2 2 0 0 1 0 3L8.5 20l-6 1.5zM14 5.5l4.5 4.5',
   blocks: 'M3 9h7v7H3zM14 3h7v7h-7zM14 14h7v7h-7z',
   plug: 'M8 3v5m8-5v5M5 8h14v4a7 6 0 0 1-14 0zM12 18v4',
+  info: 'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M12 16v-4m0-4h.01',
 }
 
 export function Icon({ name }: { name: keyof typeof icons }) {

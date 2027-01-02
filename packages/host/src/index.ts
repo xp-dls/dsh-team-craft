@@ -27,6 +27,7 @@ import {
   type LoadedRolePack,
   type MaterializationPreview,
   type McpStatusSnapshot,
+  type McpToolCatalogEntry,
   type Member,
   type MemberLibraryBindings,
   type MemberScope,
@@ -69,6 +70,7 @@ export * from './store-router.js'
 export * from './file-lease.js'
 export * from './rolepack-store.js'
 export * from './mcp-runtime-cache.js'
+export * from './mcp-tool-inspector.js'
 export * from './library-store.js'
 export * from './secret-vault.js'
 export * from './worktree-manager.js'
@@ -503,6 +505,15 @@ export class TeamCraftHostService extends TypertRemoteService {
     forceUpdate?: boolean
   }): Promise<McpStatusSnapshot> {
     return this.engine.prepareMcpCache(req)
+  }
+
+  @Remote('inspectLibraryMcpTools')
+  async inspectLibraryMcpTools(req: {
+    assetId: string
+    accountId?: string
+    forceRefresh?: boolean
+  }): Promise<McpToolCatalogEntry> {
+    return this.engine.inspectLibraryMcpTools(req)
   }
 
   @Remote('listLibraryAssets')
